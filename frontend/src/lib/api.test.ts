@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios';
 
 vi.mock('@sentry/react', () => ({ captureException: vi.fn(), setUser: vi.fn(), setContext: vi.fn(), addBreadcrumb: vi.fn() }));
+// This file covers the deferred website cookie-session mode (off in this release,
+// see session-config.ts); the release's Bearer mode is in session-release-mode.test.ts.
+vi.mock('./session-config', () => ({ WEB_COOKIE_SESSIONS: true }));
 
 import api from './api';
 import { apiUrl } from './api-base';

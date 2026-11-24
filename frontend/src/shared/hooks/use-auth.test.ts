@@ -22,6 +22,10 @@ vi.mock('@sentry/react', () => ({
   captureException: vi.fn(),
 }));
 
+// The dev-login assertion below is for the deferred website cookie-session mode
+// (off in this release); the release's Bearer dev login is in session-release-mode.test.ts.
+vi.mock('@/lib/session-config', () => ({ WEB_COOKIE_SESSIONS: true }));
+
 import { useAuth, AuthProvider } from './use-auth';
 
 function wrapper({ children }: { children: React.ReactNode }) {

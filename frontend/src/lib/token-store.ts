@@ -1,13 +1,22 @@
 /**
  * Session storage — the only place the client keeps anything about the session.
  *
- * Website (cookie transport): the access and refresh tokens live in httpOnly
+ * Website: which transport is used is set by WEB_COOKIE_SESSIONS (session-config.ts).
+ * In this release it is OFF: the website keeps tokens in localStorage and sends
+ * them as Bearer, exactly as before, and nothing below about cookies or the
+ * legacy migration runs. The cookie mode is kept, dormant, for a later project.
+ *
+ * Website (cookie transport, when enabled): the access and refresh tokens live in httpOnly
  * cookies the backend sets (see backend/src/auth/session-cookies.ts), so page
  * JavaScript never sees them. Every API request carries `X-Auth-Transport: cookie`.
  * This store only remembers that a session exists plus its public claims (user
  * id, role, impersonation) under SESSION_KEY.
  *   - Older sessions that still have tokens in localStorage are migrated once in
- *     `init()`: the refresh token is exchanged for cookies, then deleted.
+ *     `init()`: the refresh token is exchanged for cookies, then deleted. That
+ *     exchange is the ONLY code allowed to send the legacy refresh token (it is
+ *     single-use: the server revokes it on rotation). The api client waits for
+ *     its outcome instead of refreshing with the same token, and holds requests
+ *     that create a new session until it has settled (see lib/api.ts).
  *   - If a token ever arrives in a response body on the web (a backend without
  *     cookie support, e.g. mid-deploy), it is kept in localStorage and sent as a
  *     Bearer header exactly as before, so login never breaks on deploy order.
@@ -26,6 +35,7 @@ import { SecureStorage, KeychainAccess } from '@aparajita/capacitor-secure-stora
 import { logger } from '@/shared/utils/logger';
 import { decodeJwtPayload } from '@/shared/utils/jwt';
 import { apiUrl } from './api-base';
+import { WEB_COOKIE_SESSIONS } from './session-config';
 
 const ACCESS_TOKEN = 'accessToken';
 const REFRESH_TOKEN = 'refreshToken';
@@ -56,10 +66,42 @@ export interface AuthPayload {
 const ICLOUD_SYNC = false;
 const KEYCHAIN_ACCESS = KeychainAccess.afterFirstUnlockThisDeviceOnly;
 const INIT_TIMEOUT_MS = 2500;
+/** How long a request may wait for an unsettled legacy migration before failing transiently. */
+export const MIGRATION_WAIT_MS = 15_000;
+
+/**
+ * Result of exchanging a legacy localStorage session for cookies.
+ *   established — the server issued a new session (cookies, or tokens from an old backend)
+ *   invalid     — the server rejected the legacy session (401/403), or the member logged out meanwhile
+ *   unknown     — no authoritative answer (network error, 5xx, 429): the token may or may not be spent
+ *   not-needed  — native app, or no legacy session
+ */
+export type MigrationOutcome = 'established' | 'invalid' | 'unknown' | 'not-needed';
+
+/**
+ * A request could not be completed because the legacy session migration has not
+ * settled yet. Deliberately not a 401 (no `response`): callers that end the session
+ * on a 401 must not treat "still finishing" as "signed out".
+ */
+export class SessionPendingError extends Error {
+  // Login/register forms show error.message as-is, so the message is member-facing.
+  readonly userMessage = 'Still finishing your previous sign-in. Please try again in a moment.';
+  constructor() {
+    super('Still finishing your previous sign-in. Please try again in a moment.');
+    this.name = 'SessionPendingError';
+  }
+}
 
 const isNative = Capacitor.isNativePlatform();
+/** Website with httpOnly cookie sessions. False in this release (see session-config.ts). */
+const usesCookies = !isNative && WEB_COOKIE_SESSIONS;
 const cache = new Map<TokenKey, string>();
 let initPromise: Promise<void> | null = null;
+// Website legacy migration: the exchange in flight (if any), its last outcome,
+// and whether the one allowed retry after an `unknown` outcome has been used.
+let migrationInFlight: Promise<MigrationOutcome> | null = null;
+let migrationOutcome: MigrationOutcome | null = null;
+let migrationRetried = false;
 
 function read(key: TokenKey): string | null {
   return isNative ? cache.get(key) ?? null : localStorage.getItem(key);
@@ -143,33 +185,102 @@ async function loadFromKeychain(): Promise<void> {
 
 /**
  * Website: exchange a legacy localStorage refresh token for httpOnly cookies.
- * 401 → the old session is dead, clear it. Network error → keep it (Bearer still
- * works) and try again on the next load.
+ * Never rejects; see MigrationOutcome. Not sent through the api client, so the
+ * client's own request gate and 401 handling can never wait on themselves.
  */
-async function migrateWebSession(): Promise<void> {
+async function exchangeLegacySession(): Promise<MigrationOutcome> {
   const legacyRefresh = localStorage.getItem(REFRESH_TOKEN);
-  if (!legacyRefresh) return;
-  const response = await fetch(apiUrl('/auth/refresh'), {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', [AUTH_TRANSPORT_HEADER]: 'cookie' },
-    body: JSON.stringify({ refreshToken: legacyRefresh }),
-  });
+  if (!legacyRefresh) return 'not-needed';
+  const legacyAccess = localStorage.getItem(ACCESS_TOKEN);
+  const headers = { 'Content-Type': 'application/json', [AUTH_TRANSPORT_HEADER]: 'cookie' };
+
+  let response: Response;
+  try {
+    response = await fetch(apiUrl('/auth/refresh'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ refreshToken: legacyRefresh }),
+    });
+  } catch (err) {
+    logger.warn('[tokenStore] Session migration got no response; the legacy session is kept', err);
+    return 'unknown';
+  }
+
   if (response.status === 401 || response.status === 403) {
     localStorage.removeItem(ACCESS_TOKEN);
     localStorage.removeItem(REFRESH_TOKEN);
-    return;
+    // Another tab may have spent the same token first and set the shared cookies.
+    return readWebSession() ? 'established' : 'invalid';
   }
-  if (!response.ok) return;
-  tokenStore.saveSession((await response.json()) as AuthPayload);
+  if (!response.ok) {
+    logger.warn(`[tokenStore] Session migration failed with ${response.status}; the legacy session is kept`);
+    return 'unknown';
+  }
+
+  // 200: the server rotated the session. On a cookie backend the browser has
+  // already stored the new cookies, whether or not the body can be read.
+  let payload: AuthPayload | null = null;
+  try {
+    payload = (await response.json()) as AuthPayload;
+  } catch {
+    payload = null;
+  }
+
+  // The member logged out while this was in flight (the legacy token was
+  // cleared and nothing replaced it): end the session this response created.
+  if (localStorage.getItem(REFRESH_TOKEN) !== legacyRefresh && !readWebSession()) {
+    await fetch(apiUrl('/auth/logout'), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload?.refreshToken ? { refreshToken: payload.refreshToken } : {}),
+    }).catch((err) => logger.warn('[tokenStore] Could not revoke a session created after logout', err));
+    return 'invalid';
+  }
+
+  if (payload && (payload.accessToken || payload.token || payload.session)) {
+    tokenStore.saveSession(payload);
+  } else {
+    // Unreadable body: same user as the legacy session, so its claims stand in.
+    tokenStore.saveSession({ session: claimsFromToken(legacyAccess) ?? {} });
+  }
   logger.info('[tokenStore] Moved the website session from localStorage to httpOnly cookies');
+  return 'established';
+}
+
+/**
+ * Start the legacy migration, or join the one in flight. After an `unknown`
+ * outcome one further exchange is allowed (it is only ever sent when no other
+ * exchange is outstanding, so the two can never compete for the token).
+ */
+function startMigration(): Promise<MigrationOutcome> {
+  if (!usesCookies) return Promise.resolve('not-needed');
+  if (migrationInFlight) return migrationInFlight;
+  if (migrationOutcome === 'established' || migrationOutcome === 'invalid') return Promise.resolve(migrationOutcome);
+  if (!localStorage.getItem(REFRESH_TOKEN)) return Promise.resolve(migrationOutcome ?? 'not-needed');
+  if (migrationOutcome === 'unknown') {
+    if (migrationRetried) return Promise.resolve('unknown');
+    migrationRetried = true;
+  }
+  const exchange = exchangeLegacySession()
+    .catch(() => 'unknown' as const)
+    .then((outcome) => {
+      migrationOutcome = outcome;
+      migrationInFlight = null;
+      return outcome;
+    });
+  migrationInFlight = exchange;
+  return exchange;
 }
 
 async function doInit(): Promise<void> {
+  // Website on Bearer transport (this release): nothing to load or migrate.
+  if (!isNative && !usesCookies) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      isNative ? loadFromKeychain() : migrateWebSession(),
+      isNative ? loadFromKeychain() : startMigration(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error(`timed out after ${INIT_TIMEOUT_MS}ms`)), INIT_TIMEOUT_MS);
       }),
@@ -180,7 +291,8 @@ async function doInit(): Promise<void> {
       cache.clear();
       logger.warn('[tokenStore] Keychain read failed; continuing with no stored session', err);
     } else {
-      logger.warn('[tokenStore] Session migration did not complete; will retry next load', err);
+      // Render anyway; the exchange keeps running and the api client waits for it.
+      logger.warn('[tokenStore] Session migration still running after the render cap', err);
     }
   } finally {
     clearTimeout(timer);
@@ -188,8 +300,8 @@ async function doInit(): Promise<void> {
 }
 
 export const tokenStore = {
-  /** True on the website: tokens live in httpOnly cookies, not here. */
-  usesCookies: !isNative,
+  /** True only on a website with cookie sessions enabled (off in this release). */
+  usesCookies,
 
   /** Load (native) or migrate (web) the session before first render. Never rejects. */
   init(): Promise<void> {
@@ -197,25 +309,48 @@ export const tokenStore = {
     return initPromise;
   },
 
+  /** Website: start the legacy migration, or join the one in flight (the single retry after `unknown`). */
+  migrate: startMigration,
+
+  /**
+   * Website: the legacy migration's outcome once it settles, or 'pending' if it is
+   * still unsettled after `capMs`. Never aborts the exchange.
+   */
+  migrationSettled(capMs: number): Promise<MigrationOutcome | 'pending'> {
+    const inFlight = migrationInFlight;
+    if (!inFlight) return Promise.resolve(migrationOutcome ?? 'not-needed');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      inFlight,
+      new Promise<'pending'>((resolve) => { timer = setTimeout(() => resolve('pending'), capMs); }),
+    ]).finally(() => clearTimeout(timer));
+  },
+
+  /** Website: the last settled migration outcome (null before any exchange settled). */
+  migrationOutcome: (): MigrationOutcome | null => (usesCookies ? migrationOutcome : 'not-needed'),
+
+  /** Website: tokens are still in localStorage (a legacy session, or an old backend's Bearer pair). */
+  hasLegacySession: (): boolean => usesCookies && !!localStorage.getItem(REFRESH_TOKEN),
+
   /** Bearer token to send, if any (native always; web only for a legacy session). */
   getAccessToken: (): string | null => read(ACCESS_TOKEN),
   getRefreshToken: (): string | null => read(REFRESH_TOKEN),
 
   /** Whether a session exists (native: a token; web: cookie session marker or a legacy token). */
   hasSession(): boolean {
-    if (isNative) return !!read(ACCESS_TOKEN);
+    if (!usesCookies) return !!read(ACCESS_TOKEN);
     return !!readWebSession() || !!read(ACCESS_TOKEN);
   },
 
   /** Whether a refresh can be attempted. */
   canRefresh(): boolean {
-    if (isNative) return !!read(REFRESH_TOKEN);
+    if (!usesCookies) return !!read(REFRESH_TOKEN);
     return !!readWebSession() || !!read(REFRESH_TOKEN);
   },
 
   /** Public claims of the current session (role, impersonation, user id). */
   getClaims(): SessionClaims | null {
-    if (!isNative) {
+    if (usesCookies) {
       const session = readWebSession();
       if (session) return session;
     }
@@ -230,7 +365,7 @@ export const tokenStore = {
   saveSession(payload: AuthPayload): void {
     const access = payload.accessToken ?? payload.token;
     const isImpersonation = !payload.accessToken && !!payload.token;
-    if (isNative || access) {
+    if (!usesCookies || access) {
       if (access) write(ACCESS_TOKEN, access);
       if (payload.refreshToken) write(REFRESH_TOKEN, payload.refreshToken);
       // Impersonation has no refresh token by design: drop the admin's own so an
@@ -249,7 +384,7 @@ export const tokenStore = {
 
   /** Dev/demo mode only: mark a client-side session with no backend tokens. */
   markDevSession(userId: string, role: string): void {
-    if (isNative) write(ACCESS_TOKEN, 'dev-token');
+    if (!usesCookies) write(ACCESS_TOKEN, 'dev-token');
     else localStorage.setItem(SESSION_KEY, JSON.stringify({ userId, role, dev: true }));
   },
 

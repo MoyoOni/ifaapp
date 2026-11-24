@@ -16,6 +16,9 @@ async function loadStore(native: boolean) {
     SecureStorage: secureStorage,
     KeychainAccess: { afterFirstUnlockThisDeviceOnly: 3 },
   }));
+  // The website suite below covers the deferred cookie-session mode (off in this
+  // release, see session-config.ts); enable it here. Native ignores the flag.
+  vi.doMock('./session-config', () => ({ WEB_COOKIE_SESSIONS: true }));
   return (await import('./token-store')).tokenStore;
 }
 

@@ -113,9 +113,10 @@ function renderApp(): void {
 
 // In the iOS/Android app, load the session tokens from the Keychain before the
 // first render (the splash covers it, and init never rejects). The website
-// renders at once, unless an older session still has tokens in localStorage:
-// then it first swaps them for httpOnly cookies (one request, capped at 2.5s).
-if (isNativeApp || localStorage.getItem('refreshToken')) {
+// renders at once. Only if website cookie sessions are enabled (they are not in
+// this release, see lib/session-config.ts) does an older localStorage session
+// first get swapped for httpOnly cookies (one request, capped at 2.5s).
+if (isNativeApp || (tokenStore.usesCookies && localStorage.getItem('refreshToken'))) {
   void tokenStore.init().finally(renderApp);
 } else {
   renderApp();

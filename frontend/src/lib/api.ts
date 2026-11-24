@@ -3,7 +3,7 @@ import { setServerUnreachable, isUnreachableError } from '@/shared/utils/server-
 import { parseApiError, reportApiError } from '@/shared/utils/api-error';
 import { setLogContext } from '@/shared/utils/logger';
 import { API_BASE_URL, apiUrl } from './api-base';
-import { tokenStore, AUTH_TRANSPORT_HEADER, type AuthPayload } from './token-store';
+import { tokenStore, AUTH_TRANSPORT_HEADER, MIGRATION_WAIT_MS, SessionPendingError, type AuthPayload } from './token-store';
 
 const REQUEST_ID_HEADER = 'x-request-id';
 
@@ -37,12 +37,40 @@ function transportHeaders(): Record<string, string> {
   return tokenStore.usesCookies ? { [AUTH_TRANSPORT_HEADER]: 'cookie' } : {};
 }
 
+// Website only: auth endpoints whose response sets NEW session cookies. While a
+// legacy session migration is unsettled they wait for it, because the browser
+// applies Set-Cookie in arrival order: a late migration response would otherwise
+// overwrite the new session's cookies. Logout is deliberately not here: it must
+// stay immediate, and it carries only the cookies present when it is sent.
+const SESSION_ESTABLISHING_ENDPOINTS = new Set([
+  '/auth/register',
+  '/auth/login',
+  '/auth/google/token',
+  '/auth/quick-access',
+  '/auth/impersonate',
+  '/auth/change-password',
+]);
+
 // Request interceptor: auth token + request ID for tracing
 api.interceptors.request.use(
-  (config) => {
+  async (config) => {
+    if (
+      tokenStore.usesCookies &&
+      config.method === 'post' &&
+      SESSION_ESTABLISHING_ENDPOINTS.has(config.url ?? '') &&
+      (await tokenStore.migrationSettled(MIGRATION_WAIT_MS)) === 'pending'
+    ) {
+      throw new SessionPendingError();
+    }
     const token = tokenStore.getAccessToken();
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
+      // Website: sent with a legacy token before its migration settled. If the
+      // migration then succeeds, rotation has revoked this token, and the 401 is
+      // answered by retrying on the new cookies rather than refreshing again.
+      if (tokenStore.usesCookies && tokenStore.migrationOutcome() !== 'established') {
+        (config as typeof config & { _legacyBearer?: boolean })._legacyBearer = true;
+      }
     }
     for (const [name, value] of Object.entries(transportHeaders())) {
       config.headers[name] = value;
@@ -69,6 +97,20 @@ let refreshInFlight: Promise<string | null> | null = null;
 function refreshAccessToken(): Promise<string | null> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
+      // Website with a legacy session not yet migrated: the migration owns the
+      // single-use legacy token. Wait for it instead of spending the token here.
+      if (tokenStore.usesCookies && tokenStore.hasLegacySession() && tokenStore.migrationOutcome() !== 'established') {
+        let outcome = await tokenStore.migrationSettled(MIGRATION_WAIT_MS);
+        if (outcome === 'unknown') {
+          // No authoritative answer and nothing in flight: the one allowed retry.
+          void tokenStore.migrate();
+          outcome = await tokenStore.migrationSettled(MIGRATION_WAIT_MS);
+        }
+        if (outcome === 'established') return tokenStore.getAccessToken(); // cookies (null) or an old backend's new token
+        if (outcome === 'invalid') throw new Error('The previous session is no longer valid');
+        if (outcome === 'pending' || outcome === 'unknown') throw new SessionPendingError();
+        // 'not-needed': nothing left to migrate; refresh normally below.
+      }
       const refreshToken = tokenStore.getRefreshToken();
       if (!refreshToken && !tokenStore.usesCookies) throw new Error('No refresh token available');
       const response = await axios.post<AuthPayload>(
@@ -106,12 +148,24 @@ api.interceptors.response.use(
     if (deliberate && body && typeof body === 'object' && body.message === undefined && typeof body.error?.message === 'string') {
       body.message = body.error.message;
     }
+    // A session-establishing request held back by the request gate (never sent).
+    if (error instanceof SessionPendingError) return Promise.reject(error);
     const originalRequest = error.config;
     // Any answer from the API (even a 4xx) means it's reachable.
     setServerUnreachable(isUnreachableError(error));
 
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true;
+
+      // Sent with the legacy Bearer token, and the migration has since succeeded:
+      // the rotation revoked that token. Retry on the new session, no refresh.
+      // (The backend reads Bearer before the cookie, so the old header must go.)
+      if (originalRequest._legacyBearer && tokenStore.migrationOutcome() === 'established') {
+        const accessToken = tokenStore.getAccessToken();
+        if (accessToken) originalRequest.headers.Authorization = `Bearer ${accessToken}`;
+        else delete originalRequest.headers.Authorization;
+        return api(originalRequest);
+      }
 
       if (tokenStore.canRefresh()) {
         try {
@@ -120,6 +174,8 @@ api.interceptors.response.use(
           else delete originalRequest.headers.Authorization;
           return api(originalRequest);
         } catch (refreshError) {
+          // Migration not settled: fail this request, keep the session.
+          if (refreshError instanceof SessionPendingError) return Promise.reject(refreshError);
           tokenStore.clear();
           window.location.href = '/login';
         }
