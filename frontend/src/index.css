@@ -333,3 +333,13 @@ html {
 }
 
 /* Remove the old dark mode adjustments as we now define proper CSS variables */
+
+/*
+ * A full-screen fixed overlay (`fixed inset-0`) never takes a margin. Rendered inside a `space-y-*` stack it inherited
+ * the stack's margin-top (Tailwind: every child but the first), so it started that far down and left an undimmed
+ * band across the top of the page, e.g. the forum tour's backdrop 32px down inside `space-y-8` (the "white strip",
+ * November 2026). `space-y-*`'s selector outranks a plain `m-0`, hence !important.
+ */
+.fixed.inset-0 {
+  margin: 0 !important;
+}
