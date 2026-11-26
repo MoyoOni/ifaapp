@@ -154,7 +154,7 @@ const AdminDashboardView: React.FC<AdminDashboardViewProps> = ({ initialTab }) =
     try {
       const reason = await promptInput({
         title: 'User Impersonation (Audited)',
-        message: 'Please provide a mandatory reason for impersonating this user. This action will be logged.',
+        message: 'Please provide a mandatory reason (at least 10 characters) for impersonating this user. This action will be logged.',
         placeholder: 'Reason for impersonation...',
         confirmText: 'Impersonate',
         required: true,

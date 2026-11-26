@@ -15,7 +15,7 @@ import {
   Headers,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { IsString } from 'class-validator';
+import { IsNotEmpty, IsString, MinLength } from 'class-validator';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { SetPasswordDto } from './dto/set-password.dto';
@@ -37,9 +37,16 @@ import { RegisterDto } from './dto/register.dto';
 import { QuickAccessDto } from './dto/quick-access.dto';
 import { LogoutDto } from './dto/logout.dto';
 
-// DTO for impersonation request
-class ImpersonateUserDto {
+// DTO for impersonation request. Without validation decorators the global ValidationPipe (whitelist: true) stripped
+// both fields, so every POST /auth/impersonate reached the service with no userId and failed ("Invalid database
+// query"): impersonation had never worked through the API. The reason minimum matches AdminUsersService's audit rule.
+export class ImpersonateUserDto {
+  @IsString()
+  @IsNotEmpty()
   declare userId: string;
+
+  @IsString()
+  @MinLength(10)
   declare reason: string;
 }
 

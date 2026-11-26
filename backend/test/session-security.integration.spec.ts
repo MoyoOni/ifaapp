@@ -4,6 +4,7 @@
  *  2. logout reports failure when it could not revoke;
  *  3. refresh rotation is atomic (concurrent refreshes of one token mint one session);
  *  4. refresh distinguishes a dead session (401) from an outage (503);
+ *  5. impersonation works through the API, and ending it revokes the impersonation token.
  *
  * Run: npm run test:integration -- session-security
  * Requires: Postgres at DATABASE_URL, Redis at REDIS_URL, JWT secrets. Set THROTTLE_AUTH_LIMIT high for the run.
@@ -106,5 +107,38 @@ describe('Session security (integration)', () => {
     // Back to normal once Redis is: the session was never revoked and still works.
     await me(s.accessToken).expect(200);
     await refresh(s.refreshToken).expect(200);
+  });
+
+  it('ending an impersonation revokes the impersonation token', async () => {
+    const admin = await register('admin');
+    const target = await register('target');
+    await prisma.user.update({ where: { id: admin.id }, data: { role: 'ADMIN', adminSubRole: 'SUPER' } as any });
+    const login = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ email: `sess-admin-${run}@verify.test`, password: PASSWORD })
+      .expect(200);
+
+    const imp = await request(app.getHttpServer())
+      .post('/auth/impersonate')
+      .set('Authorization', `Bearer ${login.body.accessToken}`)
+      .send({ userId: target.id, reason: 'Integration test of session revocation' })
+      .expect(200);
+    const impToken = imp.body.token as string;
+    await me(impToken).expect(200);
+
+    const end = await request(app.getHttpServer()).post('/auth/end-impersonation').set('Authorization', `Bearer ${impToken}`).expect(200);
+    expect(end.body.message ?? end.body.data?.message).toBe('Impersonation ended successfully');
+    await me(impToken).expect(401);
+  });
+
+  it('rejects an impersonation request with a missing user or a too-short reason (400, before any lookup)', async () => {
+    const admin = await register('admin2');
+    await prisma.user.update({ where: { id: admin.id }, data: { role: 'ADMIN', adminSubRole: 'SUPER' } as any });
+    const login = await request(app.getHttpServer()).post('/auth/login').send({ email: `sess-admin2-${run}@verify.test`, password: PASSWORD }).expect(200);
+    const auth = `Bearer ${login.body.accessToken}`;
+    const a = await request(app.getHttpServer()).post('/auth/impersonate').set('Authorization', auth).send({ reason: 'long enough reason here' });
+    const b = await request(app.getHttpServer()).post('/auth/impersonate').set('Authorization', auth).send({ userId: admin.id, reason: 'short' });
+    expect([a.status, b.status]).toEqual([400, 400]);
+    expect(JSON.stringify(a.body) + JSON.stringify(b.body)).not.toContain('Invalid database query');
   });
 });
