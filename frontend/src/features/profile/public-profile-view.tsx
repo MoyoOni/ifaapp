@@ -85,16 +85,18 @@ const MilestoneBadges: React.FC<{ userId: string }> = ({ userId }) => {
 // COMMUNITY_BACKLOG.md FOR-014/FOR-006: "Elder endorsement system for
 // respected members" -- peer/elder-initiated, distinct from the
 // admin-awarded UserBadge system MilestoneBadges above reads from.
-const ElderEndorseButton: React.FC<{ userId: string; viewerRole?: string }> = ({ userId, viewerRole }) => {
+// Every hook runs on every render; only the output depends on the viewer. The early return used to come before the
+// hooks (a rules-of-hooks violation, the lint's only remaining one). It did not crash only because nothing above it was
+// a stateful hook; adding one (a useState, say) would have made a viewer-role change throw "Rendered fewer hooks".
+export const ElderEndorseButton: React.FC<{ userId: string; viewerRole?: string }> = ({ userId, viewerRole }) => {
   const queryClient = useQueryClient();
   const toastCtx = useToast();
-
-  if (viewerRole !== UserRole.BABALAWO) return null;
+  const canEndorse = viewerRole === UserRole.BABALAWO;
 
   const { data: endorsements = [] } = useQuery<Array<{ endorser: { id: string } }>>({
     queryKey: ['endorsements', userId],
     queryFn: async () => (await api.get(`/users/${userId}/endorsements`)).data,
-    enabled: !!userId && !isDevModeActive(),
+    enabled: canEndorse && !!userId && !isDevModeActive(),
   });
 
   const { user: currentUser } = useAuth();
@@ -117,6 +119,8 @@ const ElderEndorseButton: React.FC<{ userId: string; viewerRole?: string }> = ({
       queryClient.invalidateQueries({ queryKey: ['milestone-badges', userId] });
     },
   });
+
+  if (!canEndorse) return null;
 
   return (
     <button
