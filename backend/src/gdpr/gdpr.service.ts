@@ -400,6 +400,9 @@ export class GdprService {
         // For related entities, we'll anonymize where possible or remove references
         // depending on business requirements and legal obligations
 
+        // Erased accounts receive nothing more on any device (native app NT-02).
+        await tx.deviceToken.updateMany({ where: { userId }, data: { active: false } });
+
         // For forum posts and threads, we'll keep them but anonymize author
         await tx.forumPost.updateMany({
           where: { authorId: userId },

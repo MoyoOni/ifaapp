@@ -34,6 +34,14 @@ module.exports = {
       name: 'prompt',
       message: 'Use a form dialog instead of prompt().',
     }],
+    // NF-04: device capabilities go through src/lib/native/ (typed, web
+    // fallbacks, one permission model). Components never import plugins.
+    'no-restricted-imports': ['error', {
+      patterns: [{
+        group: ['@capacitor/*', '@aparajita/*', '@capacitor-firebase/*'],
+        message: 'Use the capability layer in @/lib/native instead of importing a native plugin directly.',
+      }],
+    }],
     'no-restricted-syntax': [
       'error',
       {
@@ -47,6 +55,12 @@ module.exports = {
       // logger.ts is the one place console.* is the actual implementation.
       files: ['src/shared/utils/logger.ts'],
       rules: { 'no-console': 'off' },
+    },
+    {
+      // The capability layer and the low-level session/API plumbing are the
+      // only places allowed to talk to Capacitor plugins.
+      files: ['src/lib/**/*.ts', 'src/lib/**/*.tsx'],
+      rules: { 'no-restricted-imports': 'off' },
     },
   ],
 };

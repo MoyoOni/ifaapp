@@ -1,4 +1,6 @@
 import React, { useState, useRef } from 'react';
+import { isNativeApp } from '@/lib/native';
+import { AudioPlayer } from '@/shared/components/mobile/audio-player';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCircle, Clock, Loader2 } from 'lucide-react';
 import api from '@/lib/api';
@@ -271,6 +273,10 @@ const LessonPlayerView: React.FC<LessonPlayerViewProps> = ({ enrollmentId, lesso
 
                 {/* Audio Player */}
                 {currentLesson.type === 'AUDIO' && currentLesson.audioUrl && (
+                  isNativeApp ? (
+                    // App: speed, ±15 s, resume position, lock-screen controls (MD-05).
+                    <AudioPlayer src={currentLesson.audioUrl} progressKey={currentLesson.id ? `lesson:${currentLesson.id}` : undefined} title={currentLesson.title} subtitle={course.title} />
+                  ) : (
                   <div className="bg-card border border-border rounded-xl p-8">
                     <audio
                       ref={audioRef}
@@ -279,6 +285,7 @@ const LessonPlayerView: React.FC<LessonPlayerViewProps> = ({ enrollmentId, lesso
                       controls
                     />
                   </div>
+                  )
                 )}
 
                 {/* Text Content */}

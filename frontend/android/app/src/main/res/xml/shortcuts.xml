@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press launcher shortcuts (audit WG-05). Each opens an iluase:// link,
+     handled by lib/native/links.ts like any other deep link. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="explore" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_explore">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.iluase.app"
+            android:targetClass="com.iluase.app.MainActivity"
+            android:data="iluase://app/explore" />
+    </shortcut>
+    <shortcut android:shortcutId="calendar" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_calendar">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.iluase.app"
+            android:targetClass="com.iluase.app.MainActivity"
+            android:data="iluase://app/calendar" />
+    </shortcut>
+    <shortcut android:shortcutId="forum" android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_forum">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="com.iluase.app"
+            android:targetClass="com.iluase.app.MainActivity"
+            android:data="iluase://forum" />
+    </shortcut>
+</shortcuts>

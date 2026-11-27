@@ -8,6 +8,7 @@ import { UserRole } from '@common';
 import OfflineIndicator from './shared/components/offline-indicator';
 import ServerUnreachableBanner from './shared/components/server-unreachable-banner';
 import { RouteFallback } from './shared/components/route-fallback';
+import { shouldUseNativeShell } from './shared/components/app-shell/use-native-shell';
 
 // ============================================
 // PAUSED FEATURES (2026 scope pivot — see MVP_PIVOT_BACKLOG.md):
@@ -122,6 +123,16 @@ const SessionHistoryWithReceipts = React.lazy(() => import('./features/appointme
 const ClientSessionNotesPage = React.lazy(() => import('./pages/ClientSessionNotesPage'));
 const ConsultationsPausedPage = React.lazy(() => import('./pages/ConsultationsPausedPage'));
 const MessagesPausedPage = React.lazy(() => import('./pages/MessagesPausedPage'));
+// Native app hubs (audit M1). Registered only when the native shell renders, so
+// the website gains no new routes (OD-6).
+const ExploreHub = React.lazy(() => import('./features/app-hubs/app-hubs').then((m) => ({ default: m.ExploreHub })));
+const CommunityHub = React.lazy(() => import('./features/app-hubs/app-hubs').then((m) => ({ default: m.CommunityHub })));
+const CalendarHub = React.lazy(() => import('./features/app-hubs/app-hubs').then((m) => ({ default: m.CalendarHub })));
+const ShopHub = React.lazy(() => import('./features/app-hubs/app-hubs').then((m) => ({ default: m.ShopHub })));
+const QueueHub = React.lazy(() => import('./features/app-hubs/app-hubs').then((m) => ({ default: m.QueueHub })));
+const NativeHome = React.lazy(() => import('./features/app-hubs/native-home').then((m) => ({ default: m.NativeHome })));
+const MeHub = React.lazy(() => import('./features/app-hubs/app-hubs').then((m) => ({ default: m.MeHub })));
+const NATIVE_SHELL = shouldUseNativeShell();
 
 function App() {
   return (
@@ -211,6 +222,59 @@ function App() {
                     } />
                     <Route path="/" element={<HomePage />} />
                     <Route element={<LayoutWrapper />}>
+                      {NATIVE_SHELL && (
+                        <>
+                      <Route path="/app/home" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <ProtectedRoute allowedRoles={['CLIENT'] as UserRole[]}><NativeHome /></ProtectedRoute>
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                      <Route path="/app/explore" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <ExploreHub />
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                      <Route path="/app/community" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <CommunityHub />
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                      <Route path="/app/calendar" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <CalendarHub />
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                      <Route path="/app/shop" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <ProtectedRoute allowedRoles={['VENDOR'] as UserRole[]}><ShopHub /></ProtectedRoute>
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                      <Route path="/app/queue" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <ProtectedRoute allowedRoles={['ADMIN', 'ADVISORY_BOARD_MEMBER'] as UserRole[]}><QueueHub /></ProtectedRoute>
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                      <Route path="/app/me" element={
+                        <React.Suspense fallback={<RouteFallback />}>
+                          <ErrorBoundary>
+                            <RequireAuth><MeHub /></RequireAuth>
+                          </ErrorBoundary>
+                        </React.Suspense>
+                      } />
+                        </>
+                      )}
                       <Route path="/subscription/confirm" element={
                         <React.Suspense fallback={<RouteFallback />}>
                           <SubscriptionConfirmPage />

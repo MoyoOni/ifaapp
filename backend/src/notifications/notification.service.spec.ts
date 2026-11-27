@@ -294,10 +294,14 @@ describe('NotificationService', () => {
       const result = await service.createNotification(dto);
 
       expect(result).toEqual(mockNotification);
+      // Type, tap destination and notification id travel with the push (NT-03).
       expect(mockPushNotificationService.sendToUser).toHaveBeenCalledWith({
         userId: dto.userId,
         title: dto.title,
         body: dto.message,
+        type: dto.type,
+        link: undefined,
+        notificationId: mockNotification.id,
       });
       expect(prisma.notification.update).toHaveBeenCalledWith({
         where: { id: mockNotification.id },

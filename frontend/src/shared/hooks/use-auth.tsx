@@ -12,6 +12,7 @@ import type { User } from '@/types/user';
 import type { AuthResponse } from '@/types/api/auth';
 import { mapAuthUserToUser, mapDemoUserToUser } from '@/types/api/mappers/auth.mapper';
 import { tokenStore, type AuthPayload } from '@/lib/token-store';
+import { cancelAllEventReminders } from '@/lib/native/reminders';
 
 interface AuthState {
   user: User | null;
@@ -230,6 +231,8 @@ function useAuthState(): AuthContextValue {
     }
     clearLogContext();
     deregisterPushNotifications().catch(() => {});
+    // App only (no-op on the website): this member's event reminders end with their session.
+    cancelAllEventReminders().catch(() => {});
     tokenStore.clear();
     localStorage.removeItem('userId');
     setTokenCheck(false);

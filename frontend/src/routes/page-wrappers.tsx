@@ -2,6 +2,8 @@ import React, { useEffect } from 'react';
 import { Outlet, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import NotFound from '../pages/not-found';
 import { SidebarLayout } from '../shared/components/sidebar-layout';
+import { NativeAppShell } from '../shared/components/app-shell/native-app-shell';
+import { shouldUseNativeShell } from '../shared/components/app-shell/use-native-shell';
 import { useAuth } from '../shared/hooks/use-auth';
 import { getDashboardPathForRole } from '../shared/config/navigation';
 import { logger } from '@/shared/utils/logger';
@@ -37,6 +39,14 @@ import { navigateWithTransition } from '@/shared/utils/nav-transition';
 
 export const LayoutWrapper: React.FC = () => {
   usePushNotifications();
+  // Native app: its own shell (five tabs, app bar). Website: unchanged (audit OD-6).
+  if (shouldUseNativeShell()) {
+    return (
+      <NativeAppShell>
+        <Outlet />
+      </NativeAppShell>
+    );
+  }
   return (
     <SidebarLayout>
       <Outlet />

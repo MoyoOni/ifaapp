@@ -18,7 +18,9 @@ export function usePushNotifications() {
   useEffect(() => {
     if (!user) return;
 
-    // Register token (requests permission first time, then silently refreshes)
+    // Re-register this device if the member already allowed notifications.
+    // Never prompts: asking is only ever done from a member's own action
+    // (requestPushNotifications / enableNotifications, audit NF-06).
     registerPushNotifications();
 
     // Forward foreground messages to the browser Notification API

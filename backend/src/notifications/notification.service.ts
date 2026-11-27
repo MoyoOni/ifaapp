@@ -156,10 +156,14 @@ export class NotificationService {
       // best-effort, matching email above) and doesn't report success/failure
       // back to the caller, so pushSent just reflects that a send was attempted.
       if (dto.sendPush && this.pushService) {
+        const d = (dto.data ?? {}) as Record<string, unknown>;
         await this.pushService.sendToUser({
           userId: dto.userId,
           title: dto.title,
           body: dto.message,
+          type: dto.type,
+          link: (d.link ?? d.actionUrl ?? d.url) as string | undefined,
+          notificationId: notification.id,
         });
         await this.prisma.notification.update({
           where: { id: notification.id },

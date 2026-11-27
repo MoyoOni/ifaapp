@@ -1,13 +1,45 @@
 import UIKit
 import Capacitor
+#if canImport(AppIntents)
+import AppIntents
+#endif
+
+/// Hands an in-app destination to the web app exactly like an `iluase://` link,
+/// so quick actions, Siri and Spotlight all go through lib/native/links.ts
+/// (which only ever opens allowed in-app paths).
+enum AppRoute {
+    static func open(_ path: String) {
+        guard let url = URL(string: "iluase://\(path)") else { return }
+        DispatchQueue.main.async {
+            _ = ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url, options: [:])
+        }
+    }
+}
 
 @UIApplicationMain
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     var window: UIWindow?
+    /// A Home Screen quick action that launched the app from cold, handled once it's active.
+    private var launchShortcut: UIApplicationShortcutItem?
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        // Override point for customization after application launch.
+        if let item = launchOptions?[.shortcutItem] as? UIApplicationShortcutItem {
+            launchShortcut = item
+            return false // handled in applicationDidBecomeActive, so performActionFor isn't also called
+        }
+        return true
+    }
+
+    /// Home Screen quick actions (Info.plist UIApplicationShortcutItems), app already running.
+    func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(handle(shortcutItem))
+    }
+
+    @discardableResult
+    private func handle(_ item: UIApplicationShortcutItem) -> Bool {
+        guard let path = item.userInfo?["path"] as? String else { return false }
+        AppRoute.open(path)
         return true
     }
 
@@ -26,7 +58,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        // Restart any tasks that were paused (or not yet started) while the application was inactive. If the application was previously in the background, optionally refresh the user interface.
+        if let item = launchShortcut {
+            launchShortcut = nil
+            handle(item)
+        }
     }
 
     func applicationWillTerminate(_ application: UIApplication) {
@@ -47,3 +82,37 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
 }
+
+#if canImport(AppIntents)
+// MARK: - Siri, Shortcuts, Spotlight and the Action Button (iOS 16+, audit WG-06)
+
+@available(iOS 16.0, *)
+struct OpenCalendarIntent: AppIntent {
+    static var title: LocalizedStringResource = "Open my calendar"
+    static var openAppWhenRun = true
+    func perform() async throws -> some IntentResult { AppRoute.open("app/calendar"); return .result() }
+}
+
+@available(iOS 16.0, *)
+struct OpenExploreIntent: AppIntent {
+    static var title: LocalizedStringResource = "Explore Ìlú Àṣẹ"
+    static var openAppWhenRun = true
+    func perform() async throws -> some IntentResult { AppRoute.open("app/explore"); return .result() }
+}
+
+@available(iOS 16.0, *)
+struct OpenForumIntent: AppIntent {
+    static var title: LocalizedStringResource = "Open the forum"
+    static var openAppWhenRun = true
+    func perform() async throws -> some IntentResult { AppRoute.open("forum"); return .result() }
+}
+
+@available(iOS 16.0, *)
+struct IluAseShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: OpenCalendarIntent(), phrases: ["Open my calendar in \(.applicationName)", "What's next in \(.applicationName)"], shortTitle: "Calendar", systemImageName: "calendar")
+        AppShortcut(intent: OpenExploreIntent(), phrases: ["Explore \(.applicationName)"], shortTitle: "Explore", systemImageName: "safari")
+        AppShortcut(intent: OpenForumIntent(), phrases: ["Open the forum in \(.applicationName)"], shortTitle: "Forum", systemImageName: "bubble.left.and.bubble.right")
+    }
+}
+#endif

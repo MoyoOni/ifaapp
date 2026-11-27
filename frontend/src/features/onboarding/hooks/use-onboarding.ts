@@ -184,6 +184,17 @@ export function useOnboarding({ userId: userIdProp, userRole: userRoleProp, onCo
     }
   };
 
+  // Native app (MD-01): a photo from the camera or library. Same resize/re-encode
+  // as the file input (which also drops EXIF/GPS), so both paths submit alike.
+  const handleAvatarPicked = async (image: { blob: Blob; mimeType: string }) => {
+    try {
+      const file = new File([image.blob], 'avatar.jpg', { type: image.mimeType || 'image/jpeg' });
+      setAvatarPreview(await resizeImageToDataUrl(file));
+    } catch {
+      showError("We couldn't read that image. Please try another photo.");
+    }
+  };
+
   // handleSubmit uploads the photo; this used to upload it first as well.
   const handleAvatarUpload = async () => {
     await handleSubmit(new Event('submit') as any);
@@ -390,6 +401,8 @@ export function useOnboarding({ userId: userIdProp, userRole: userRoleProp, onCo
     avatarUploading,
     avatarInputRef,
     handleAvatarSelect,
+    handleAvatarPicked,
+    showAvatarMessage: showError,
     handleAvatarUpload,
     checkSlug,
     slides,
