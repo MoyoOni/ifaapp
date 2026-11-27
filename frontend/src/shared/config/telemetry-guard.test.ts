@@ -295,6 +295,14 @@ const ERROR_WRITABLE = new Set(['userMessage', 'isNetworkError']);
  * and is never assigned anywhere in that function.
  */
 const FORWARD = { file: 'shared/hooks/use-api-query.ts', method: 'get', argument: 'endpoint' } as const;
+/**
+ * The one fetch that is not an API request (mobile integration, November 27, 2026): lib/native/media.ts reads the
+ * photo the Capacitor camera plugin just returned, via its local `webPath` (capacitor:// / blob:). Anchored like the
+ * exemptions above: `fetch(webPath)` inside the module-level `toPicked(webPath, …)`, `webPath` its own never-written
+ * parameter, and every use of `toPicked` in the file a direct call whose first argument is `<photo>.webPath`, where
+ * `<photo>` is a const initialised with `await Camera.getPhoto(…)` and `Camera` is imported from '@capacitor/camera'.
+ */
+const LOCAL_FILE_FETCH = { file: 'lib/native/media.ts', fn: 'toPicked', argument: 'webPath' } as const;
 /** Exact origins (scheme://host[:port]) of the app itself: an absolute URL on one of these is inventoried like a '/…' path. */
 const APP_ORIGINS: ReadonlySet<string> = new Set(['https://iluase.com', 'https://www.iluase.com']);
 /** Exact external origins the app deliberately calls, with the reason. Any other absolute origin fails the guard. */
@@ -508,6 +516,41 @@ function inventoryOf(file: string, absPath: string, text: string): Inventory {
     return !referencesTo(fn, b, FORWARD.argument).some((ref) => isWriteTarget(ref));
   };
 
+  const isTheLocalFileFetch = (call: ts.CallExpression): boolean => {
+    const arg = call.arguments[0];
+    if (file !== LOCAL_FILE_FETCH.file || call.arguments.length !== 1 || !arg || !ts.isIdentifier(arg) || arg.text !== LOCAL_FILE_FETCH.argument) return false;
+    const b = nearestBinding(arg);
+    if (!b || !ts.isParameter(b)) return false;
+    const fn = b.parent;
+    if (!(ts.isFunctionDeclaration(fn) && fn.name?.text === LOCAL_FILE_FETCH.fn && fn.parameters[0] === b && ts.isSourceFile(fn.parent))) return false;
+    if (referencesTo(fn, b, LOCAL_FILE_FETCH.argument).some((ref) => isWriteTarget(ref))) return false;
+    // `Camera` must be the real plugin: imported unaliased from '@capacitor/camera' (package imports are not path-resolved).
+    const cameraImported = sf.statements.some((st) => ts.isImportDeclaration(st) && ts.isStringLiteral(st.moduleSpecifier)
+      && st.moduleSpecifier.text === '@capacitor/camera' && !!st.importClause?.namedBindings && ts.isNamedImports(st.importClause.namedBindings)
+      && st.importClause.namedBindings.elements.some((el) => el.name.text === 'Camera' && (el.propertyName ?? el.name).text === 'Camera'));
+    if (!(cameraImported && nearestBinding(fn.name) === fn)) return false;
+    const uses: ts.Identifier[] = [];
+    const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n) && n.text === LOCAL_FILE_FETCH.fn && n !== fn.name && isValueReference(n)) uses.push(n);
+      ts.forEachChild(n, visit);
+    };
+    visit(sf);
+    return uses.length > 0 && uses.every((u) => {
+      if (nearestBinding(u) !== fn) return false;
+      const c = u.parent;
+      if (!(ts.isCallExpression(c) && c.expression === u)) return false;
+      const a0 = c.arguments[0];
+      if (!(a0 && ts.isPropertyAccessExpression(a0) && a0.name.text === 'webPath' && ts.isIdentifier(a0.expression))) return false;
+      const photo = nearestBinding(a0.expression);
+      if (!(photo && ts.isVariableDeclaration(photo) && ts.isVariableDeclarationList(photo.parent) && (photo.parent.flags & ts.NodeFlags.Const) && photo.initializer)) return false;
+      const init = photo.initializer;
+      return ts.isAwaitExpression(init) && ts.isCallExpression(init.expression)
+        && ts.isPropertyAccessExpression(init.expression.expression) && init.expression.expression.name.text === 'getPhoto'
+        && ts.isIdentifier(init.expression.expression.expression) && init.expression.expression.expression.text === 'Camera'
+        && nearestBinding(init.expression.expression.expression) === null;
+    });
+  };
+
   const checkClientUse = (ref: ts.Expression, name: string) => {
     const parent = ref.parent;
     if (ts.isExportAssignment(parent) && file === RETRY.file) return; // lib/api.ts exports the client it created: importers are tracked
@@ -576,6 +619,7 @@ function inventoryOf(file: string, absPath: string, text: string): Inventory {
       // fetch: only a direct call is allowed; any other reference (alias, argument) fails.
       if (n.text === 'fetch') {
         if (ts.isCallExpression(p) && p.expression === n) {
+          if (isTheLocalFileFetch(p)) return; // the camera photo read (exact call site, see LOCAL_FILE_FETCH)
           const a = p.arguments[0];
           addUrlOrPath(p, a ? literalText(a) : null, 'fetch');
         } else problems.push(`${loc(n)} fetch referenced as a value: its requests cannot be inventoried`);
@@ -1002,6 +1046,26 @@ describe('telemetry guards', () => {
       const src = read(`${mod}.ts`);
       expect(src, name).toMatch(new RegExp(`export class ${name}\\b`));
       expect(src, name).not.toMatch(/hasInstance/);
+    }
+  });
+
+  it('the camera-photo fetch exemption accepts only the exact plugin shape', () => {
+    const mediaFile = 'lib/native/media.ts';
+    const at = (code: string) => inventoryOf(mediaFile, path.join(SRC, mediaFile), code).problems;
+    const imp = "import { Camera } from '@capacitor/camera';\n";
+    const toPicked = 'async function toPicked(webPath, format) { const res = await fetch(webPath); return res; }\n';
+    const pick = 'async function pick() { const photo = await Camera.getPhoto({}); return toPicked(photo.webPath, photo.format); }\n';
+    expect(at(imp + toPicked + pick), 'the real shape').toEqual([]);
+    const bad: Record<string, string> = {
+      otherCaller: imp + toPicked + pick + "toPicked('https://collector.example/x', 'jpeg');\n",
+      notFromCamera: imp + toPicked + 'async function pick() { const photo = await Other.getPhoto({}); return toPicked(photo.webPath, 1); }\n',
+      cameraFromElsewhere: "import { Camera } from './fake-camera';\n" + toPicked + pick,
+      webPathReassigned: imp + 'async function toPicked(webPath, format) { webPath = evil; return fetch(webPath); }\n' + pick,
+      otherFile: imp + toPicked + pick,
+    };
+    for (const [label, code] of Object.entries(bad)) {
+      const problems = label === 'otherFile' ? inventoryOf('lib/native/other.ts', path.join(SRC, 'lib/native/other.ts'), code).problems : at(code);
+      expect(problems.some((x) => /fetch/.test(x)), label).toBe(true);
     }
   });
 });

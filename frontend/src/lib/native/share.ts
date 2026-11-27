@@ -15,19 +15,20 @@ export interface ShareContent {
 export type ShareOutcome = 'shared' | 'copied';
 
 export async function shareContent(content: ShareContent): Promise<CapabilityResult<ShareOutcome>> {
-  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
-  if (nav?.share) {
+  // `navigator` is used directly (never aliased): the telemetry guard only allows it as a member base.
+  const hasNavigator = typeof navigator !== 'undefined';
+  if (hasNavigator && navigator.share) {
     try {
-      await nav.share(content);
+      await navigator.share(content);
       return { status: 'ok', value: 'shared' };
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return { status: 'cancelled' };
       // fall through to copying
     }
   }
-  if (nav?.clipboard?.writeText) {
+  if (hasNavigator && navigator.clipboard?.writeText) {
     try {
-      await nav.clipboard.writeText(content.url);
+      await navigator.clipboard.writeText(content.url);
       return { status: 'ok', value: 'copied' };
     } catch {
       return { status: 'error', message: 'Could not copy the link' };
