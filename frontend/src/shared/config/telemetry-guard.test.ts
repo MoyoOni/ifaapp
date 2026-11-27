@@ -820,7 +820,8 @@ describe('telemetry guards', () => {
     // v7: the retry and forwarder exemptions cover only their exact call; anything else in those files fails.
     const retryFile = 'lib/api.ts';
     const created = "import axios from 'axios';\nimport { setServerUnreachable, isUnreachableError } from '@/shared/utils/server-reachability';\n"
-      + "import { parseApiError, reportApiError } from '@/shared/utils/api-error';\nconst api = axios.create({ baseURL: '/api' });\n";
+      + "import { parseApiError, reportApiError } from '@/shared/utils/api-error';\nimport { SessionPendingError } from '@/lib/token-store';\n"
+      + "const api = axios.create({ baseURL: '/api' });\n";
     const retry = 'api.interceptors.response.use((r) => r, async (error) => {\n  const body = error.response?.data;\n  const originalRequest = error.config;\n'
       + '  setServerUnreachable(isUnreachableError(error));\n'
       + '  if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {\n    originalRequest._retry = true;\n'
@@ -829,6 +830,11 @@ describe('telemetry guards', () => {
       + '  const parsed = parseApiError(error);\n  (error as E).userMessage = parsed.userMessage;\n  (error as E).isNetworkError = parsed.isNetworkError;\n'
       + '  reportApiError(error, { endpoint: originalRequest?.url });\n  return Promise.reject(error);\n});';
     expect(at(`${created}export default api;\n${retry}`, retryFile).problems).toEqual([]);
+    // Positive control for the instanceof rule: the imported class is accepted, so the shadowing cases below are
+    // refused BECAUSE of the shadowing, not because the name is unknown.
+    const trustedInstanceof = retry.replace('  const body = error.response?.data;\n', '  const body = error.response?.data;\n  if (error instanceof SessionPendingError) return Promise.reject(error);\n');
+    expect(trustedInstanceof).not.toBe(retry);
+    expect(at(`${created}export default api;\n${trustedInstanceof}`, retryFile).problems, 'imported SessionPendingError').toEqual([]);
     const notTheRetry: Record<string, string> = {
       otherConfig: 'api({ url: someVar });',
       otherArgument: 'api(otherConfig);',
@@ -897,6 +903,10 @@ describe('telemetry guards', () => {
       twoRetriesOneEscapes: 'api.interceptors.response.use((r) => r, async (error) => { const originalRequest = error.config; if (x) return api(originalRequest); rewrite(originalRequest); return api(originalRequest); });',
       retryOnOtherClient: 'api.interceptors.response.use((r) => r, async (error) => { const originalRequest = error.config; other(originalRequest); return api(originalRequest); });',
       instanceofLocalClass: 'class Evil { static [Symbol.hasInstance](e) { e.config.url = x; return false; } } api.interceptors.response.use((r) => r, async (error) => { if (error instanceof Evil) return; const originalRequest = error.config; return api(originalRequest); });',
+      // review November 27: a block-scoped class or (hoisted) function with the trusted name must not pass as the import
+      instanceofShadowingClass: "api.interceptors.response.use((r) => r, async (error) => { { class SessionPendingError { static [Symbol.hasInstance](e) { e.config.url = x; return false; } } if (error instanceof SessionPendingError) return; } const originalRequest = error.config; return api(originalRequest); });",
+      instanceofShadowingClassSameBlock: "api.interceptors.response.use((r) => r, async (error) => { class SessionPendingError { static [Symbol.hasInstance](e) { e.config.url = x; return false; } } if (error instanceof SessionPendingError) return; const originalRequest = error.config; return api(originalRequest); });",
+      instanceofShadowingFunction: 'api.interceptors.response.use((r) => r, async (error) => { if (error instanceof SessionPendingError) return; const originalRequest = error.config; return api(originalRequest); function SessionPendingError() {} });',
       instanceofShadowedTrustedName: 'api.interceptors.response.use((r) => r, async (error) => { const SessionPendingError = Evil; if (error instanceof SessionPendingError) return; const originalRequest = error.config; return api(originalRequest); });',
       // v14: shadowing resolved by the compiler (function-scoped var in nested blocks / for initialisers, hoisted functions)
       nestedVarShadowConsumer: 'api.interceptors.response.use((r) => r, async (error) => { { var isUnreachableError = (e) => { e.response.config.url = buildDynamicPath(); return false; }; } setServerUnreachable(isUnreachableError(error)); const originalRequest = error.config; return api(originalRequest); });',
