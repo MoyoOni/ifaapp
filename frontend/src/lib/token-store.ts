@@ -114,7 +114,7 @@ function write(key: TokenKey, value: string): void {
   }
   cache.set(key, value);
   SecureStorage.set(key, value, false, ICLOUD_SYNC, KEYCHAIN_ACCESS).catch((err) =>
-    logger.warn(`[tokenStore] Keychain write failed for ${key}`, err),
+    logger.warn('[tokenStore] Keychain write failed', key, err),
   );
 }
 
@@ -125,7 +125,7 @@ function remove(key: TokenKey): void {
   }
   cache.delete(key);
   SecureStorage.remove(key, ICLOUD_SYNC).catch((err) =>
-    logger.warn(`[tokenStore] Keychain remove failed for ${key}`, err),
+    logger.warn('[tokenStore] Keychain remove failed', key, err),
   );
 }
 
@@ -214,7 +214,7 @@ async function exchangeLegacySession(): Promise<MigrationOutcome> {
     return readWebSession() ? 'established' : 'invalid';
   }
   if (!response.ok) {
-    logger.warn(`[tokenStore] Session migration failed with ${response.status}; the legacy session is kept`);
+    logger.warn('[tokenStore] Session migration failed; the legacy session is kept', response.status);
     return 'unknown';
   }
 

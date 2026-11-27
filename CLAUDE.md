@@ -162,7 +162,7 @@ df -h ~ && docker system df                    # > 20 GB free; Docker build cach
 **Build and run:**
 ```bash
 cd frontend && . ~/.nvm/nvm.sh && nvm use 22
-VITE_API_URL=https://iluase.com/api npm run build   # REQUIRED: without it the app calls relative /api and nothing loads
+VITE_API_URL=https://iluase.com/api VITE_SENTRY_ENABLED=true npm run build   # both REQUIRED for a store build: without VITE_API_URL the app calls relative /api and nothing loads; without VITE_SENTRY_ENABLED=true Sentry stays off (only opted-in builds report to production Sentry)
 npx cap sync                     # copies the build + plugins into ios/ and android/
 npx cap open ios                 # Xcode → pick a simulator → Run
 (cd android && ./gradlew assembleDebug)   # → android/app/build/outputs/apk/debug/app-debug.apk

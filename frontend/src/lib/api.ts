@@ -94,6 +94,13 @@ api.interceptors.request.use(
 // applies. Resolves to the new Bearer token, or null in cookie transport.
 let refreshInFlight: Promise<string | null> | null = null;
 
+/** True if a failed refresh means the session is over (rejected by the server, or nothing to refresh with). */
+function refreshRejectedSession(refreshError: unknown): boolean {
+  if (!axios.isAxiosError(refreshError)) return true;
+  const status = refreshError.response?.status;
+  return status === 400 || status === 401 || status === 403;
+}
+
 function refreshAccessToken(): Promise<string | null> {
   if (!refreshInFlight) {
     refreshInFlight = (async () => {
@@ -176,8 +183,12 @@ api.interceptors.response.use(
         } catch (refreshError) {
           // Migration not settled: fail this request, keep the session.
           if (refreshError instanceof SessionPendingError) return Promise.reject(refreshError);
-          tokenStore.clear();
-          window.location.href = '/login';
+          // Sign out only when the server rejected the session. During an outage (503 while the session store is
+          // down, other 5xx, no connection) the session may still be valid: keep it, and the request fails normally.
+          if (refreshRejectedSession(refreshError)) {
+            tokenStore.clear();
+            window.location.href = '/login';
+          }
         }
       }
     }

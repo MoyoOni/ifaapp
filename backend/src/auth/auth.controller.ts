@@ -181,15 +181,41 @@ export class AuthController {
     if (!user.isImpersonated) {
       return { message: 'Not currently impersonating any user' };
     }
-
-    this.logger.log(`User ${user.id} ending impersonation session (was impersonating)`);
+    // Revoke the impersonation token itself (it used to stay valid for its full 30 minutes). A token issued before
+    // impersonation tokens carried a jti cannot be revoked and simply expires.
+    if (user.jti) {
+      await this.authService.logout(user.jti, user.exp);
+    }
+    this.logger.log(`Impersonation session for user ${user.id} ended by admin ${user.impersonatedBy ?? 'unknown'}`);
 
     return { message: 'Impersonation ended successfully' };
   }
 
+  /**
+   * Preferred: the token travels in the request body, so it is not written to CloudFront/nginx access logs.
+   * Emailed links carry it in the URL fragment (see token-link.ts) and the page posts it here.
+   */
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify email address via token (token in the body)' })
+  @ApiBody({ schema: { properties: { token: { type: 'string' } } } })
+  @ApiResponse({ status: 200, description: 'Email verified successfully' })
+  @ApiResponse({ status: 400, description: 'Missing token' })
+  @ApiResponse({ status: 404, description: 'Invalid or expired token' })
+  async verifyEmailPost(@Body('token') token: unknown) {
+    if (typeof token !== 'string' || !token) {
+      throw new BadRequestException('Verification token is required');
+    }
+    return this.authService.verifyEmail(token);
+  }
+
+  /**
+   * Deprecated: kept only so a frontend deployed before the POST route keeps working during the rollout.
+   * Remove once the POST-using frontend is live (ILUASE_V1_BACKLOG.md).
+   */
   @Get('verify-email')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Verify email address via token' })
+  @ApiOperation({ summary: 'Verify email address via token (deprecated: use POST)', deprecated: true })
   @ApiResponse({ status: 200, description: 'Email verified successfully' })
   @ApiResponse({ status: 400, description: 'Missing token' })
   @ApiResponse({ status: 404, description: 'Invalid or expired token' })
