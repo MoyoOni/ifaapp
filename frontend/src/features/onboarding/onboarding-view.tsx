@@ -9,6 +9,8 @@ import NarratorControl from '@/shared/components/narrator-control';
 import { UserRole } from '@common';
 import { useOnboarding } from './hooks/use-onboarding';
 import { getOnboardingProgress } from './onboarding-progress';
+import { isNativeApp } from '@/lib/native';
+import { PhotoSourceSheet } from '@/shared/components/mobile/photo-source-sheet';
 
 interface OnboardingViewProps {
   userId?: string;
@@ -67,6 +69,8 @@ const OnboardingView: React.FC<OnboardingViewProps> = ({
     avatarUploading,
     avatarInputRef,
     handleAvatarSelect,
+    handleAvatarPicked,
+    showAvatarMessage,
     handleAvatarUpload,
     checkSlug,
     slides,
@@ -75,6 +79,7 @@ const OnboardingView: React.FC<OnboardingViewProps> = ({
     handleFormNext,
     clearProgress,
   } = useOnboarding({ userId: userIdProp, userRole: userRoleProp, onComplete });
+  const [photoSheetOpen, setPhotoSheetOpen] = React.useState(false);
 
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const progress = getOnboardingProgress(userRole as UserRole | undefined, onboardingStep);
@@ -898,7 +903,7 @@ const OnboardingView: React.FC<OnboardingViewProps> = ({
             <div className="flex flex-col items-center gap-4">
               <button
                 type="button"
-                onClick={() => avatarInputRef.current?.click()}
+                onClick={() => (isNativeApp ? setPhotoSheetOpen(true) : avatarInputRef.current?.click())}
                 className="relative group"
                 aria-label={avatarPreview ? "Change profile photo" : "Upload profile photo"}
               >
@@ -918,6 +923,15 @@ const OnboardingView: React.FC<OnboardingViewProps> = ({
                   <span className="text-white text-base">+</span>
                 </div>
               </button>
+              {isNativeApp && (
+                <PhotoSourceSheet
+                  open={photoSheetOpen}
+                  title="Your profile photo"
+                  onClose={() => setPhotoSheetOpen(false)}
+                  onPicked={handleAvatarPicked}
+                  onMessage={showAvatarMessage}
+                />
+              )}
               <input
                 ref={avatarInputRef}
                 type="file"

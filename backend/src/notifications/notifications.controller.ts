@@ -107,8 +107,11 @@ export class NotificationsController {
    * POST /notifications/deregister-device-token
    */
   @Post('deregister-device-token')
-  async deregisterDeviceToken(@Body() body: DeregisterDeviceTokenDto) {
-    return this.pushService.deregisterDeviceToken(body.token);
+  async deregisterDeviceToken(
+    @CurrentUser() currentUser: CurrentUserPayload,
+    @Body() body: DeregisterDeviceTokenDto
+  ) {
+    return this.pushService.deregisterDeviceToken(currentUser.id, body.token);
   }
 
   /**

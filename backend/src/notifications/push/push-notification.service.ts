@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service';
 import * as admin from 'firebase-admin';
+import { buildMulticast } from './push-payload';
 
 export enum Platform {
   ANDROID = 'ANDROID',
@@ -13,10 +14,14 @@ export interface PushNotificationPayload {
   userId: string;
   title: string;
   body: string;
-  data?: Record<string, string>;
   priority?: 'low' | 'normal' | 'high';
   imageUrl?: string;
   clickAction?: string;
+  /** NotificationType — decides category, Android channel and whether the content is private. */
+  type?: string;
+  /** In-app path opened on tap (validated by safeLink). Falls back to clickAction, then /notifications. */
+  link?: string;
+  notificationId?: string;
 }
 
 @Injectable()
@@ -72,23 +77,21 @@ export class PushNotificationService implements OnModuleInit {
 
       if (!tokens.length) return;
 
-      const message: admin.messaging.MulticastMessage = {
+      // The app's badge shows what's still unread.
+      const badge = await this.prisma.notification
+        .count({ where: { userId: payload.userId, read: false } })
+        .catch(() => undefined);
+      const message = buildMulticast({
         tokens: tokens.map((t) => t.token),
-        notification: { title: payload.title, body: payload.body, imageUrl: payload.imageUrl },
-        data: {
-          ...(payload.data || {}),
-          clickAction: payload.clickAction || '/',
-        },
-        android: {
-          priority: payload.priority === 'high' ? 'high' : 'normal',
-          notification: { clickAction: 'FLUTTER_NOTIFICATION_CLICK' },
-        },
-        webpush: {
-          notification: { icon: '/icons/icon-192x192.png', badge: '/icons/badge-72x72.png' },
-          fcmOptions: { link: payload.clickAction || '/' },
-        },
-      };
-
+        type: payload.type,
+        title: payload.title,
+        body: payload.body,
+        link: payload.link ?? payload.clickAction,
+        notificationId: payload.notificationId,
+        badge,
+        priority: payload.priority,
+        imageUrl: payload.imageUrl,
+      });
       const response = await admin.messaging().sendEachForMulticast(message);
 
       // Clean up invalid tokens
@@ -132,7 +135,12 @@ export class PushNotificationService implements OnModuleInit {
     try {
       await this.prisma.deviceToken.upsert({
         where: { token },
+        // A token identifies a device install, not a person. When a different
+        // member signs in on the same device, the token must move to them;
+        // otherwise the previous member's notifications keep arriving here.
         update: {
+          userId,
+          platform: platform || undefined,
           active: true,
           updatedAt: new Date(),
           deviceInfo: deviceType ? { deviceType } : undefined,
@@ -153,10 +161,10 @@ export class PushNotificationService implements OnModuleInit {
     }
   }
 
-  /** Deregister a device token (on logout) */
-  async deregisterDeviceToken(token: string): Promise<void> {
+  /** Deregister a device token (on logout). Only the token's owner can deactivate it. */
+  async deregisterDeviceToken(userId: string, token: string): Promise<void> {
     try {
-      await this.prisma.deviceToken.updateMany({ where: { token }, data: { active: false } });
+      await this.prisma.deviceToken.updateMany({ where: { token, userId }, data: { active: false } });
     } catch (err) {
       this.logger.error(
         `Failed to deregister token: ${err instanceof Error ? err.message : String(err)}`
@@ -171,7 +179,7 @@ export class PushNotificationService implements OnModuleInit {
       userId,
       title: 'Booking Confirmed ✓',
       body: `Your session with ${babalawoName} is confirmed.`,
-      data: { type: 'booking_confirmed', bookingId },
+      type: 'APPOINTMENT',
       clickAction: `/client/consultations`,
       priority: 'high',
     });
@@ -182,7 +190,7 @@ export class PushNotificationService implements OnModuleInit {
       userId,
       title: 'New Booking Request',
       body: `${clientName} has requested a session.`,
-      data: { type: 'new_booking', bookingId },
+      type: 'APPOINTMENT',
       clickAction: `/practitioner/consultations`,
       priority: 'high',
     });
@@ -193,7 +201,7 @@ export class PushNotificationService implements OnModuleInit {
       userId,
       title: `Message from ${senderName}`,
       body: preview || 'You have a new message',
-      data: { type: 'new_message', senderId },
+      type: 'MESSAGE',
       clickAction: `/messages/${senderId}`,
     });
   }
@@ -203,7 +211,7 @@ export class PushNotificationService implements OnModuleInit {
       userId,
       title: 'New Order Received',
       body: 'A customer just placed an order in your shop.',
-      data: { type: 'new_order', orderId },
+      type: 'ORDER',
       clickAction: `/vendor/dashboard`,
       priority: 'high',
     });
@@ -214,7 +222,7 @@ export class PushNotificationService implements OnModuleInit {
       userId,
       title: 'Guidance Plan Ready',
       body: `Your plan "${planTitle}" is ready for review.`,
-      data: { type: 'guidance_plan', planId },
+      type: 'GUIDANCE_PLAN',
       clickAction: `/client/guidance-plans`,
     });
   }

@@ -1,5 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Directories the FileProvider (${applicationId}.fileprovider) may hand out
+  content:// URIs for. Kept to what the installed code actually uses:
+  - @capacitor/camera getPhoto (legacy flow, CameraUtils.java) and Capacitor
+    core's file-input camera capture (BridgeWebChromeClient.java) write to
+    getExternalFilesDir(Pictures)  → external-files-path Pictures/
+  - the camera's edit/temp files (LegacyCameraFlow.getTempFile,
+    IonCameraUtils)                → cache-path
+  Previously external-path "." exposed the whole of shared storage.
+  If a new caller fails with IllegalArgumentException from getUriForFile,
+  add only the directory it needs.
+-->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <external-path name="my_images" path="." />
+    <external-files-path name="my_images" path="Pictures/" />
     <cache-path name="my_cache_images" path="." />
 </paths>

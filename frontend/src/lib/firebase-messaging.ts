@@ -4,6 +4,10 @@ import { Capacitor } from '@capacitor/core';
 import { PushNotifications } from '@capacitor/push-notifications';
 import { Device } from '@capacitor/device';
 import api from './api';
+import { tokenStore } from './token-store';
+import { check as checkPermission, request as requestPermission } from './native/permissions';
+import { apiPlatform } from './native/platform';
+import { emitAppLink } from './native/links';
 import { logger } from '@/shared/utils/logger';
 
 const firebaseConfig = {
@@ -35,72 +39,81 @@ function getFirebaseMessaging(): Messaging | null {
   }
 }
 
+const NATIVE_TOKEN_KEY = 'push_device_token';
+
 /**
- * Register push notifications using Capacitor's native plugin for mobile apps
+ * On iOS, @capacitor/push-notifications yields the raw APNs device token
+ * (64 hex chars). The backend sends through FCM only, which can't use it, so
+ * registering it would store a token no notification can ever reach. iOS push
+ * needs an FCM token from the Firebase iOS SDK (audit OD-9 / NT-01:
+ * @capacitor-firebase/messaging) — until then iOS tokens of this shape are not
+ * registered. Android tokens from this plugin are already FCM tokens.
  */
-async function registerNativePush(): Promise<void> {
-  // Native push is off until Firebase is configured for the app (google-services.json /
-  // APNs): PushNotifications.register() without it crashes Android natively, past any catch.
-  if (import.meta.env.VITE_PUSH_ENABLED !== 'true') return;
-
-  try {
-    // Called on every login — clear prior listeners first so they don't stack
-    await PushNotifications.removeAllListeners();
-
-    // Request permission (native)
-    const permStatus = await PushNotifications.requestPermissions();
-    if (permStatus.receive === 'granted') {
-      // Register with FCM (gets device token)
-      await PushNotifications.register();
-    }
-
-    // Listen for the token and send it to your backend
-    PushNotifications.addListener('registration', async (token) => {
-      const deviceInfo = await Device.getInfo();
-      await api.post('/notifications/register-device-token', {
-        token: token.value,
-        platform: deviceInfo.platform, // 'ios' or 'android'
-        deviceInfo: {
-          model: deviceInfo.model,
-          osVersion: deviceInfo.osVersion,
-        },
-      });
-    });
-
-    // Handle incoming notifications
-    PushNotifications.addListener('pushNotificationReceived', (notification) => {
-      // Show a toast or update the UI
-      console.log('Push received:', notification);
-    });
-
-    // Handle notification taps (opens app)
-    PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
-      // Navigate to the relevant screen (e.g., order detail)
-      console.log('Push tapped:', action);
-    });
-
-    // Handle notification permission denied
-    PushNotifications.addListener('registrationError', (error) => {
-      logger.warn('[Capacitor FCM] Registration error:', error);
-    });
-  } catch (err) {
-    logger.warn('[Capacitor FCM] Failed to register push notifications:', err);
-  }
+export function isRawApnsToken(token: string): boolean {
+  return /^[0-9a-f]{64}$/i.test(token);
 }
 
 /**
- * Register push notifications using web FCM for browsers
+ * Native push (iOS/Android). `prompt` decides whether the OS permission dialog
+ * may be shown: only a member's own action may pass true (audit NF-06); login
+ * and app start only re-sync a permission that was already granted.
  */
-async function registerWebPush(): Promise<void> {
-  if (!isConfigured) return;
+async function registerNativePush(prompt: boolean): Promise<boolean> {
+  // Native push is off until Firebase is configured for the app (google-services.json /
+  // APNs): PushNotifications.register() without it crashes Android natively, past any catch.
+  if (import.meta.env.VITE_PUSH_ENABLED !== 'true') return false;
 
   try {
-    const permission = await Notification.requestPermission();
-    if (permission !== 'granted') return;
+    const state = prompt ? await requestPermission('notifications') : await checkPermission('notifications');
+    if (state !== 'granted') return false;
+
+    // Called on every login — clear prior listeners first so they don't stack
+    await PushNotifications.removeAllListeners();
+
+    PushNotifications.addListener('registration', async (token) => {
+      if (apiPlatform() === 'IOS' && isRawApnsToken(token.value)) {
+        logger.warn('[push] iOS returned an APNs token; not registered until the Firebase iOS integration is in place (NT-01)');
+        return;
+      }
+      const deviceInfo = await Device.getInfo();
+      localStorage.setItem(NATIVE_TOKEN_KEY, token.value); // a device identifier, not a credential
+      await api.post('/notifications/register-device-token', {
+        token: token.value,
+        platform: apiPlatform(), // the API accepts IOS | ANDROID | WEB (was lowercase: every native registration failed validation)
+        deviceType: `${deviceInfo.model} (${deviceInfo.operatingSystem} ${deviceInfo.osVersion})`,
+      });
+    });
+
+    // Tapping a notification opens the screen it is about (payload `data.link`, or legacy `clickAction`).
+    PushNotifications.addListener('pushNotificationActionPerformed', (action) => {
+      const data = (action.notification?.data ?? {}) as Record<string, string>;
+      const target = data.link || data.deepLink || data.clickAction;
+      if (target) emitAppLink(target);
+    });
+
+    PushNotifications.addListener('registrationError', (error) => {
+      logger.warn('[push] native registration error', error);
+    });
+
+    await PushNotifications.register();
+    return true;
+  } catch (err) {
+    logger.warn('[push] failed to register native push', err);
+    return false;
+  }
+}
+
+/** Web push via the FCM service worker. Same `prompt` rule as native. */
+async function registerWebPush(prompt: boolean): Promise<boolean> {
+  if (!isConfigured || typeof Notification === 'undefined') return false;
+
+  try {
+    const state = prompt ? await requestPermission('notifications') : await checkPermission('notifications');
+    if (state !== 'granted') return false;
 
     const sw = await navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
     messaging = getFirebaseMessaging();
-    if (!messaging) return;
+    if (!messaging) return false;
 
     const token = await getToken(messaging, {
       vapidKey: import.meta.env.VITE_FIREBASE_VAPID_KEY,
@@ -116,45 +129,52 @@ async function registerWebPush(): Promise<void> {
 
       localStorage.setItem('fcm_token', token);
     }
+    return !!token;
   } catch (err) {
     // Never break the app — push is non-critical
     logger.warn('[FCM] Failed to register push notifications:', err);
+    return false;
   }
 }
 
 /**
- * Request notification permission and register the FCM token with the backend.
- * Uses Capacitor native plugin on mobile, web FCM on browsers.
- * Safe to call on every login — deduped server-side by upsert.
+ * Re-register this device for push IF the member already allowed notifications.
+ * Never shows a permission prompt — safe to call on every login and app start.
  */
 export async function registerPushNotifications(): Promise<void> {
-  if (Capacitor.isNativePlatform()) {
-    // Use Capacitor push plugin for iOS/Android
-    await registerNativePush();
-  } else {
-    // Use web FCM service worker for browsers
-    await registerWebPush();
-  }
+  if (Capacitor.isNativePlatform()) await registerNativePush(false);
+  else await registerWebPush(false);
 }
 
 /**
- * Deregister FCM token on logout.
+ * Ask for notification permission and register. Call ONLY from a member's own
+ * action (e.g. "Turn on notifications", "Remind me"), after explaining why.
+ * Resolves true when this device is now registered.
+ */
+export async function requestPushNotifications(): Promise<boolean> {
+  return Capacitor.isNativePlatform() ? registerNativePush(true) : registerWebPush(true);
+}
+
+/**
+ * Deregister this device's push token on logout. The access token is captured
+ * synchronously, before the caller clears the session: the request is sent a
+ * tick later, and without it the API answers 401 and the device keeps
+ * receiving the member's notifications.
  */
 export async function deregisterPushNotifications(): Promise<void> {
-  if (Capacitor.isNativePlatform()) {
-    // On native platforms, we just remove the token from local storage
-    // Actual deregistration happens server-side when token expires
-    localStorage.removeItem('fcm_token');
-  } else {
-    // On web, we might want to call the backend to deregister
-    const token = localStorage.getItem('fcm_token');
-    if (!token) return;
-    try {
-      await api.post('/notifications/deregister-device-token', { token });
-      localStorage.removeItem('fcm_token');
-    } catch {
-      // non-critical
-    }
+  const key = Capacitor.isNativePlatform() ? NATIVE_TOKEN_KEY : 'fcm_token';
+  const token = localStorage.getItem(key);
+  if (!token) return;
+  const accessToken = tokenStore.getAccessToken();
+  localStorage.removeItem(key);
+  try {
+    await api.post(
+      '/notifications/deregister-device-token',
+      { token },
+      accessToken ? { headers: { Authorization: `Bearer ${accessToken}` } } : undefined,
+    );
+  } catch {
+    // non-critical: the server also deactivates tokens FCM reports as invalid
   }
 }
 

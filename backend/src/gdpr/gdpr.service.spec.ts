@@ -16,6 +16,7 @@ describe('GdprService', () => {
     message: { deleteMany: jest.fn() },
     babalawoReview: { updateMany: jest.fn() },
     auditLog: { create: jest.fn() },
+    deviceToken: { updateMany: jest.fn() },
   };
   const many = () => ({ findMany: jest.fn().mockResolvedValue([]) });
   const prisma = {
@@ -109,6 +110,8 @@ describe('GdprService', () => {
 
     it('anonymises the account so it can never be signed into again', async () => {
       await service.deleteUser('m-1', member);
+      // …and no device keeps receiving their notifications (NT-02).
+      expect(tx.deviceToken.updateMany).toHaveBeenCalledWith({ where: { userId: 'm-1' }, data: { active: false } });
       const data = tx.user.update.mock.calls[0][0].data;
       expect(data).toMatchObject({
         name: '[Deleted User]',

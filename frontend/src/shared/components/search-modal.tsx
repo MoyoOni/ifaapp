@@ -47,7 +47,7 @@ function getResultPath(result: SearchResult): string {
   }
 }
 
-export const SearchModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+export const SearchModal: React.FC<{ open: boolean; onClose: () => void; initialQuery?: string }> = ({ open, onClose, initialQuery }) => {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -58,12 +58,12 @@ export const SearchModal: React.FC<{ open: boolean; onClose: () => void }> = ({ 
   // Focus input when modal opens
   useEffect(() => {
     if (open) {
-      setQuery('');
+      setQuery(initialQuery ?? '');
       setResults([]);
       setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 50);
     }
-  }, [open]);
+  }, [open, initialQuery]);
 
   // Debounced search
   useEffect(() => {

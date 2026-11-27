@@ -4,4 +4,7 @@
     <string name="title_activity_main">Ìlú Àṣẹ</string>
     <string name="package_name">com.iluase.app</string>
     <string name="custom_url_scheme">com.iluase.app</string>
+    <string name="shortcut_explore">Explore</string>
+    <string name="shortcut_calendar">My calendar</string>
+    <string name="shortcut_forum">Forum</string>
 </resources>

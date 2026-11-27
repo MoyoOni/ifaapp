@@ -12,7 +12,9 @@ import { initSentry } from './shared/config/sentry';
 import { logger } from './shared/utils/logger';
 import App from './App';
 import { initNativeShell, isNativeApp } from './lib/native';
+import { persistPublicQueries } from './lib/native/offline-cache';
 import { tokenStore } from './lib/token-store';
+import { apiConfigError } from './lib/api-base';
 import './index.css';
 
 
@@ -20,9 +22,13 @@ import './index.css';
 // Fail fast if VITE_API_URL is missing or still pointing at localhost in a
 // production build. This prevents a silent "everything loads but all API calls
 // fail" failure mode that is very hard to diagnose after deployment.
-if (import.meta.env.PROD) {
+// The native app is also stopped here (in any build mode) when api-base.ts
+// rejected its API address. ES module imports are evaluated before this body
+// runs, so apiConfigError() is already populated at this point.
+if (import.meta.env.PROD || apiConfigError()) {
   const apiUrl = import.meta.env.VITE_API_URL as string | undefined;
-  const isMisconfigured = !apiUrl || apiUrl.includes('localhost') || apiUrl.includes('127.0.0.1');
+  const isMisconfigured =
+    !!apiConfigError() || !apiUrl || apiUrl.includes('localhost') || apiUrl.includes('127.0.0.1');
 
   if (isMisconfigured) {
     const root = document.getElementById('root');
@@ -38,14 +44,14 @@ if (import.meta.env.PROD) {
             </p>
             <p style="color:#78716c;font-size:13px;margin:0;">
               Set <code style="background:#f5f5f4;padding:2px 6px;border-radius:4px;">VITE_API_URL</code>
-              to your production API address (e.g. <code>https://app.ilu-ase.com/api</code>)
+              to your production API address (e.g. <code>https://iluase.com/api</code>)
               and rebuild the frontend.
             </p>
           </div>
         </div>`;
     }
     // Stop execution — do not mount the React app
-    throw new Error(`[V4-907] VITE_API_URL is misconfigured in production: "${apiUrl}"`);
+    throw new Error(`[V4-907] VITE_API_URL is misconfigured: ${apiConfigError() ?? `"${apiUrl}"`}`);
   }
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -83,6 +89,9 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+// App only: keep a few public queries for offline starts (lib/native/offline-cache.ts).
+if (isNativeApp) persistPublicQueries(queryClient);
 
 function renderApp(): void {
   ReactDOM.createRoot(document.getElementById('root')!).render(

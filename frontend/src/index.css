@@ -404,3 +404,35 @@ html {
 }
 
 /* Remove the old dark mode adjustments as we now define proper CSS variables */
+
+/* ── Native app safe areas (audit NF-02) ─────────────────────────────────────
+   iOS: the web view is already inset (capacitor.config.ts ios.contentInset),
+   so the app inset is 0 there. Android (targetSdk 36) is always edge-to-edge:
+   Capacitor's SystemBars injects --safe-area-inset-* and we pad with them.
+   html.platform-android is set by lib/native/shell.ts — the website never has
+   it, so none of this applies on the web. */
+:root {
+  --app-inset-top: 0px;
+  --app-inset-bottom: 0px;
+  --app-inset-left: 0px;
+  --app-inset-right: 0px;
+}
+html.platform-android {
+  --app-inset-top: var(--safe-area-inset-top, 0px);
+  --app-inset-bottom: var(--safe-area-inset-bottom, 0px);
+  --app-inset-left: var(--safe-area-inset-left, 0px);
+  --app-inset-right: var(--safe-area-inset-right, 0px);
+}
+html.platform-android body {
+  padding-top: var(--app-inset-top);
+  padding-left: var(--app-inset-left);
+  padding-right: var(--app-inset-right);
+}
+/* Bars pinned to the screen edges sit inside the system bars. */
+html.platform-android .sticky.top-0,
+html.platform-android .fixed.top-0 {
+  top: var(--app-inset-top);
+}
+html.platform-android .fixed.bottom-0 {
+  padding-bottom: var(--app-inset-bottom);
+}
