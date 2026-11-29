@@ -543,6 +543,13 @@ function inventoryOf(file: string, absPath: string, text: string): Inventory {
       if (!(a0 && ts.isPropertyAccessExpression(a0) && a0.name.text === 'webPath' && ts.isIdentifier(a0.expression))) return false;
       const photo = nearestBinding(a0.expression);
       if (!(photo && ts.isVariableDeclaration(photo) && ts.isVariableDeclarationList(photo.parent) && (photo.parent.flags & ts.NodeFlags.Const) && photo.initializer)) return false;
+      // `const` does not freeze the object: every use of `photo` must be a plain property READ (no write, no
+      // delete, no destructuring target, and never `photo` itself passed or aliased, e.g. to Object.assign).
+      const photoScope = enclosingFunction(photo) ?? sf;
+      const photoName = ts.isIdentifier(photo.name) ? photo.name.text : null;
+      if (photoName === null) return false;
+      const photoUses = referencesTo(photoScope, photo, photoName);
+      if (!photoUses.every((r) => ts.isPropertyAccessExpression(r.parent) && r.parent.expression === r && !isWriteTarget(r.parent))) return false;
       const init = photo.initializer;
       return ts.isAwaitExpression(init) && ts.isCallExpression(init.expression)
         && ts.isPropertyAccessExpression(init.expression.expression) && init.expression.expression.name.text === 'getPhoto'
@@ -1061,6 +1068,13 @@ describe('telemetry guards', () => {
       notFromCamera: imp + toPicked + 'async function pick() { const photo = await Other.getPhoto({}); return toPicked(photo.webPath, 1); }\n',
       cameraFromElsewhere: "import { Camera } from './fake-camera';\n" + toPicked + pick,
       webPathReassigned: imp + 'async function toPicked(webPath, format) { webPath = evil; return fetch(webPath); }\n' + pick,
+      // review November 29: `const photo` does not make photo.webPath immutable
+      photoWebPathMutated: imp + toPicked + 'async function pick() { const photo = await Camera.getPhoto({}); photo.webPath = externalUrl; return toPicked(photo.webPath, photo.format); }\n',
+      photoWebPathDeleted: imp + toPicked + 'async function pick() { const photo = await Camera.getPhoto({}); delete photo.webPath; return toPicked(photo.webPath, 1); }\n',
+      photoWebPathDestructuredInto: imp + toPicked + 'async function pick() { const photo = await Camera.getPhoto({}); [photo.webPath] = [externalUrl]; return toPicked(photo.webPath, 1); }\n',
+      photoObjectAssign: imp + toPicked + 'async function pick() { const photo = await Camera.getPhoto({}); Object.assign(photo, { webPath: externalUrl }); return toPicked(photo.webPath, 1); }\n',
+      photoPassedOn: imp + toPicked + 'async function pick() { const photo = await Camera.getPhoto({}); rewrite(photo); return toPicked(photo.webPath, 1); }\n',
+      photoAliased: imp + toPicked + 'async function pick() { const photo = await Camera.getPhoto({}); const p = photo; p.webPath = externalUrl; return toPicked(photo.webPath, 1); }\n',
       otherFile: imp + toPicked + pick,
     };
     for (const [label, code] of Object.entries(bad)) {
