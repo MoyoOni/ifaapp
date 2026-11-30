@@ -12,7 +12,7 @@ import { JwtService, JwtSignOptions } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import * as bcrypt from 'bcrypt';
 import { OAuth2Client, TokenPayload } from 'google-auth-library';
-import { User } from '@prisma/client';
+import { Prisma, User } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { RedisCacheService } from '../cache/redis-cache.service';
 import { ROTATED_MARKER, ROTATION_GRACE_SECONDS, TOKEN_DENYLIST_PREFIX, TOKEN_ROTATION_PREFIX } from './token-denylist.constants';
@@ -227,53 +227,68 @@ Aboru Aboye.`;
     return null;
   }
 
+  static readonly GOOGLE_EMAIL_TAKEN =
+    'An account with this email address already exists. Sign in with its password instead. If you don’t know the password, use “Forgot password?” to set a new one; that also signs out anyone else using the account.';
+
   async findOrCreateGoogleUser(googleProfile: {
     googleId: string;
     email: string;
     name: string;
     avatar?: string;
   }) {
-    // Find existing user by Google ID or email
+    // Only Google's permanent ID (`sub`) identifies a Google account. Never sign in or link by email: registering
+    // does not prove an address, so an account under it may have been made by someone else, whose password (and any
+    // pending email change) would keep working. emailVerifiedAt is no proof either: it says the address's owner
+    // opened a link, not that they chose the password. And an account already tied to a different Google ID is not
+    // theirs because the email matches (November 30, 2026). The owner gets in by resetting the password, which
+    // proves the address and ends everyone else's access.
     let user = await this.prisma.user.findUnique({ where: { googleId: googleProfile.googleId } });
-    if (!user) {
-      user = await this.prisma.user.findUnique({ where: { email: googleProfile.email } });
-    }
 
-    if (user) {
-      // Link Google ID if not already set
-      if (!user.googleId) {
-        user = await this.prisma.user.update({
-          where: { id: user.id },
-          data: { googleId: googleProfile.googleId, avatar: user.avatar || googleProfile.avatar },
+    if (!user) {
+      // Exact match, like registration and password reset: an address stored with different capitals is another
+      // account, and refusing over it would send the member to a reset that cannot find it.
+      if (await this.prisma.user.findUnique({ where: { email: googleProfile.email }, select: { id: true } })) {
+        throw new ConflictException(AuthService.GOOGLE_EMAIL_TAKEN);
+      }
+
+      // Create new user via Google signup (defaults to CLIENT role, onboarding will ask role)
+      let created = true;
+      try {
+        user = await this.prisma.user.create({
+          data: {
+            email: googleProfile.email,
+            name: googleProfile.name,
+            passwordHash: '', // Google users have no password
+            role: UserRole.CLIENT,
+            googleId: googleProfile.googleId,
+            avatar: googleProfile.avatar,
+            culturalLevel: 'Omo Ilé',
+          },
+        });
+      } catch (err) {
+        if ((err as { code?: string })?.code !== 'P2002') throw err;
+        // Since the checks above, either this same Google sign-in ran twice (use that account) or someone
+        // registered the address (refuse).
+        user = await this.prisma.user.findUnique({ where: { googleId: googleProfile.googleId } });
+        if (!user) throw new ConflictException(AuthService.GOOGLE_EMAIL_TAKEN);
+        created = false;
+      }
+
+      if (created) {
+        // Auto-assign slug from name
+        const baseSlug = generateSlug(user.name);
+        let slug = baseSlug;
+        const slugConflict = await this.prisma.user.findUnique({ where: { slug } });
+        if (slugConflict) {
+          slug = generateSlug(user.name, Date.now().toString(36).slice(-4));
+        }
+        await this.prisma.user.update({ where: { id: user.id }, data: { slug } });
+
+        // Send welcome message for new Google users
+        this.sendWelcomeMessage(user.id).catch((err) => {
+          this.logger.error(`Failed to send welcome message to ${user!.id}`, err);
         });
       }
-    } else {
-      // Create new user via Google signup (defaults to CLIENT role, onboarding will ask role)
-      user = await this.prisma.user.create({
-        data: {
-          email: googleProfile.email,
-          name: googleProfile.name,
-          passwordHash: '', // Google users have no password
-          role: UserRole.CLIENT,
-          googleId: googleProfile.googleId,
-          avatar: googleProfile.avatar,
-          culturalLevel: 'Omo Ilé',
-        },
-      });
-
-      // Auto-assign slug from name
-      const baseSlug = generateSlug(user.name);
-      let slug = baseSlug;
-      const slugConflict = await this.prisma.user.findUnique({ where: { slug } });
-      if (slugConflict) {
-        slug = generateSlug(user.name, Date.now().toString(36).slice(-4));
-      }
-      await this.prisma.user.update({ where: { id: user.id }, data: { slug } });
-
-      // Send welcome message for new Google users
-      this.sendWelcomeMessage(user.id).catch((err) => {
-        this.logger.error(`Failed to send welcome message to ${user!.id}`, err);
-      });
     }
 
     const blocked = accountBlock(user);
@@ -405,8 +420,8 @@ Aboru Aboye.`;
     if (!payload?.email) {
       throw new UnauthorizedException('Google token missing email');
     }
-    // findOrCreateGoogleUser links to an existing account by email, so the
-    // address must be one Google has verified (November 6, 2026).
+    // A new account is created under this address, so it must be one Google has
+    // verified (November 6, 2026). It is never used to find an existing account.
     if (payload.email_verified !== true) {
       throw new UnauthorizedException('Google has not verified this email address');
     }
@@ -744,10 +759,19 @@ Aboru Aboye.`;
         where: { id: record.userId },
         data: { passwordHash, passwordChangedAt: new Date() },
       });
+      await this.cancelPendingEmailChanges(tx, record.userId);
     });
 
     this.logger.log(`Password reset for user ${record.userId}`);
     return { message: 'Your password has been reset. You can now sign in.' };
+  }
+
+  /**
+   * Whoever knew the old password may have asked to move the account to their own address. That link must not
+   * outlive the password: it would hand them the account back through "Forgot password?".
+   */
+  private async cancelPendingEmailChanges(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+    await tx.emailChangeToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: new Date() } });
   }
 
   /**
@@ -769,9 +793,15 @@ Aboru Aboye.`;
       throw new BadRequestException('Choose a new password that is different from your current one.');
     }
 
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { passwordHash: await bcrypt.hash(newPassword, 10), passwordChangedAt: new Date() },
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await this.prisma.$transaction(async (tx) => {
+      // Only if the password is still the one just checked: a reset that landed meanwhile must win.
+      const changed = await tx.user.updateMany({
+        where: { id: userId, passwordHash: user.passwordHash },
+        data: { passwordHash, passwordChangedAt: new Date() },
+      });
+      if (changed.count !== 1) throw new BadRequestException('Your current password is incorrect.');
+      await this.cancelPendingEmailChanges(tx, userId);
     });
 
     this.logger.log(`Password changed for user ${userId}`);
@@ -814,17 +844,24 @@ Aboru Aboye.`;
 
     const token = randomBytes(32).toString('hex');
     const now = new Date();
-    await this.prisma.$transaction([
-      this.prisma.emailChangeToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } }),
-      this.prisma.emailChangeToken.create({
+    await this.prisma.$transaction(async (tx) => {
+      // Locks the account and re-checks the password just verified, so a reset that lands at the same moment either
+      // comes first (and this is refused) or comes second (and cancels the token below).
+      const current = await tx.user.updateMany({
+        where: { id: userId, passwordHash: user.passwordHash },
+        data: { updatedAt: now },
+      });
+      if (current.count !== 1) throw new BadRequestException('Your current password is incorrect.');
+      await tx.emailChangeToken.updateMany({ where: { userId, usedAt: null }, data: { usedAt: now } });
+      await tx.emailChangeToken.create({
         data: {
           userId,
           newEmail,
           tokenHash: AuthService.hashResetToken(token),
           expiresAt: new Date(now.getTime() + AuthService.EMAIL_CHANGE_TTL_MS),
         },
-      }),
-    ]);
+      });
+    });
 
     await this.sendEmailChangeConfirmation(newEmail, user.yorubaName || user.name, token);
     return { message: `We sent a confirmation link to ${newEmail}. Your email will change once you open it.` };

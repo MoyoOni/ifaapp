@@ -505,6 +505,65 @@ describe('AuthService', () => {
       verify.mockRestore();
     });
 
+    describe('account identity (November 30, 2026)', () => {
+      const profile = { googleId: 'g-owner', email: 'owner@example.com', name: 'Adé' };
+      const row = (over: object) => ({ id: 'u1', email: profile.email, name: 'x', role: 'CLIENT', verified: false, googleId: null, passwordHash: 'hash', ...over });
+      const table = (rows: Array<Record<string, unknown>>) =>
+        mockPrismaService.user.findUnique.mockImplementation(async ({ where }: { where: Record<string, unknown> }) =>
+          rows.find((r) => Object.entries(where).every(([k, v]) => r[k] === v)) ?? null);
+      beforeEach(() => {
+        jest.spyOn(service as never, 'generateTokens' as never).mockResolvedValue({ accessToken: 'a', refreshToken: 'r' } as never);
+        mockPrismaService.user.create.mockReset();
+        mockPrismaService.user.update.mockReset();
+      });
+
+      it.each([
+        ['never verified', {}],
+        ['verified by its link (which proves the address, not who chose the password)', { emailVerifiedAt: new Date() }],
+        ['with no password', { passwordHash: '' }],
+        ['tied to a different Google ID', { googleId: 'g-someone-else' }],
+        ['of an admin', { role: 'ADMIN' }],
+      ])('refuses an existing account with the same email: %s', async (_name, over) => {
+        table([row(over)]);
+        await expect(service.findOrCreateGoogleUser(profile)).rejects.toThrow(AuthService.GOOGLE_EMAIL_TAKEN);
+        expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.user.create).not.toHaveBeenCalled();
+      });
+
+      it('signs in by Google ID even when the account email has since changed', async () => {
+        table([row({ googleId: 'g-owner', email: 'changed@example.com' })]);
+        await expect(service.findOrCreateGoogleUser(profile)).resolves.toMatchObject({ user: { id: 'u1' }, accessToken: 'a' });
+        expect(mockPrismaService.user.update).not.toHaveBeenCalled();
+      });
+
+      it('signs in by Google ID, never into another account that holds the same email', async () => {
+        table([row({ id: 'other' }), row({ id: 'mine', googleId: 'g-owner', email: 'old@example.com' })]);
+        await expect(service.findOrCreateGoogleUser(profile)).resolves.toMatchObject({ user: { id: 'mine' } });
+      });
+
+      it('an address registered between the check and the create is refused', async () => {
+        table([]);
+        mockPrismaService.user.create.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+        await expect(service.findOrCreateGoogleUser(profile)).rejects.toThrow(AuthService.GOOGLE_EMAIL_TAKEN);
+      });
+
+      it('the same Google sign-in run twice uses the account the first one made', async () => {
+        const rows: Array<Record<string, unknown>> = [];
+        table(rows);
+        mockPrismaService.user.create.mockImplementation(async () => {
+          rows.push(row({ id: 'first', googleId: 'g-owner' }));
+          throw Object.assign(new Error('unique'), { code: 'P2002' });
+        });
+        await expect(service.findOrCreateGoogleUser(profile)).resolves.toMatchObject({ user: { id: 'first' } });
+      });
+
+      it('any other database error is not turned into "already exists"', async () => {
+        table([]);
+        mockPrismaService.user.create.mockRejectedValue(new Error('connection lost'));
+        await expect(service.findOrCreateGoogleUser(profile)).rejects.toThrow('connection lost');
+      });
+    });
+
     it('refuses to verify when GOOGLE_CLIENT_ID is not configured, instead of silently verifying with no audience restriction', async () => {
       // Regression guard: production ran with GOOGLE_CLIENT_ID entirely
       // unset for a while -- new OAuth2Client(undefined) + audience:

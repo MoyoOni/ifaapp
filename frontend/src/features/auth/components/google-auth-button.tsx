@@ -56,7 +56,10 @@ const GoogleLoginButton: React.FC<GoogleAuthButtonProps> = ({ onSuccess, onError
       setUser(mappedUser);
       onSuccess?.();
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Google sign-in failed';
+      // The server's reason (e.g. the address already has an account), as the login form shows it. err.message alone
+      // is only "Request failed with status code 409".
+      const reason = (err as { response?: { data?: { message?: unknown } } })?.response?.data?.message;
+      const message = typeof reason === 'string' ? reason : err instanceof Error ? err.message : 'Google sign-in failed';
       logger.error('Google auth failed:', err);
       onError?.(message);
     } finally {
