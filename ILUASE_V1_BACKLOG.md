@@ -58,6 +58,8 @@
   3. **Refresh-token rotation is not atomic.** `refreshToken()` checks the denylist, issues new tokens, then denylists the old `jti` — two concurrent refreshes (two tabs, two devices) can both pass the check and both get a new pair. Needs a single atomic consume (e.g. Redis `SET NX` on the `jti`).
   4. **Every refresh failure becomes `401 Invalid refresh token`.** The catch-all in `refreshToken()` also converts Postgres/config errors, so clients can't tell an outage from a dead session (they sign the member out). Map JWT/session reasons to 401 and let infrastructure errors surface as 5xx/503.
   5. **`POST /auth/end-impersonation` doesn't end anything** (`auth.controller.ts`): it checks the flag, logs and returns a message — the impersonation token is not revoked (and on a cookie session the cookie would not be cleared). Needs revocation + tests.
+- **Google sign-in links accounts by email without proving who owns the existing account, and a pending email change survives a password reset — 🔴 OPEN, 🔵 found and reproduced locally November 30, 2026; LIVE in `c2b1cf6`.** A person who registered with someone else's address keeps their password and sessions after the real owner signs in with Google; a different Google identity with the same email is signed in too; and an email change requested before a reset could still move the account afterwards. Token verification itself is sound; the November 6 `email_verified` fix does not cover this. **Fix on local branch `fix/google-account-linking` (`061c9ff`, based on `c2b1cf6`), not pushed, merged or deployed; its integration test has not been run.** Still owed: a read-only check for past cases. Details: release records → `android/GOOGLE-SIGN-IN.md`, part A.
+- **Granting admin by email can promote an account its owner never made — 🔴 OPEN, 🔵 found by reading November 30, 2026, not reproduced.** `createOrUpdateAdmin` (`backend/src/admin/admin-users.service.ts`, super admin only) promotes whichever account holds the address, without checking that the address was ever proven. Someone who pre-registered it would become an admin.
 
 ### Resolved since the doc was first written (moved from here to ✅ below, listed so you don't go looking)
 
@@ -222,6 +224,16 @@ Full detail in `V8_MONETISATION_BACKLOG.md` (superseded for planning, kept as de
 - Both docs' explicit "not building yet" lists — unchanged, not re-checked, still genuinely out of scope.
 
 ### Mobile App (Capacitor 8, iOS + Android)
+
+**Android release gates — 🔵 found November 30, 2026 (restricted signed-out smoke test of `44ae31c`; not full release verification).** Details live in the release records (`~/Documents/iluase-release-records/`, owner's Mac, not in this repo): `OUTSTANDING-RISKS.md`, `android/SMOKE-TEST.md`, `android/GOOGLE-SIGN-IN.md`, `android/REMINDER-TEST.md`.
+
+| ID | Finding | Classification | State |
+|---|---|---|---|
+| AND-01 | Exact-alarm permission and reminder delivery: `@capacitor/local-notifications` adds `SCHEDULE_EXACT_ALARM`, and "Remind me" opened Android's alarm-settings screen | Android release-readiness | Fix on local branch `fix/android-inexact-reminders` (`97300f8`), not merged. Product rule: reminders are best effort and may arrive late; never `USE_EXACT_ALARM`. Delivery measured November 30, 2026 on an API 36 emulator only: never early, up to 1 h late (event start). **Lost, not late,** if the phone is off or restarts between due time and delivery: plugin 8.3.1 drops it at boot, and a longer lead time does not fix that. Open: lead time (60 min today), detecting lost reminders, real-phone delivery |
+| AND-02 | Google sign-in compatibility: the website button inside the app gets 403 from Google, opens external Chrome and has no way back | **Release blocker** pending a supported native flow | Open. Needs Credential Manager, OAuth clients (owner) and the linking fix in 🔴 above. Never add `https://localhost` as an authorized origin |
+| AND-03 | Low-contrast login text: white on the yellow `highlight` colour and that yellow on white (about 1.6:1; WCAG AA needs 4.5:1) (`login-form.tsx`) | Accessibility / UX defect | Open; affects the website too |
+| AND-04 | "New to Ifa?" is missing its accent: "Ifá" (`login-form.tsx:137`) | Content / typography correction | Open; affects the website too |
+| AND-05 | Notification preferences requested while signed out: `SettingsPage` calls `useWhatsAppAvailable()` (`GET /notifications/preferences/channels`, a signed-in route) without checking for a session | Authentication-state defect to investigate | Open |
 
 🔵 *Recorded November 23, 2026 from the November 18–23 mobile sessions (branches `feat/mobile-android`, `feat/mobile-native-feel`).*
 
