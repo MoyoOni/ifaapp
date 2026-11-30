@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const ln = {
@@ -36,6 +38,35 @@ describe('event reminders (NT-06)', () => {
     expect(n).toMatchObject({ id: r.reminderId('m1', 'ev-1'), title: r.REMINDER_TITLE, body: r.REMINDER_BODY, channelId: 'events', extra: { kind: 'event-reminder', ownerId: 'm1', eventId: 'ev-1', link: '/events/odun-ifa' } });
     // The lock screen never shows what the event is.
     expect(`${n.title} ${n.body}`).not.toContain('Ọdún Ifá');
+  });
+
+  it('asks for an inexact alarm, so Android never opens its exact-alarm settings screen', async () => {
+    ln.checkPermissions.mockResolvedValue({ display: 'granted' });
+    const { r } = await load();
+    await r.scheduleEventReminder('m1', event, NOW);
+    const n = ln.schedule.mock.calls[0][0].notifications[0];
+    expect(n.isExactNotification).toBe(false); // the plugin's default is true
+    expect(n.isExactMandatory ?? false).toBe(false);
+    expect(n.schedule.allowWhileIdle).toBe(true);
+  });
+
+  it('a rescheduled reminder is inexact too', async () => {
+    ln.getPending.mockResolvedValue({ notifications: [{ id: 5, extra: { kind: 'event-reminder', ownerId: 'm1', eventId: event.id, startDate: new Date(NOW + 2 * 3600_000).toISOString() } }] });
+    ln.checkPermissions.mockResolvedValue({ display: 'granted' });
+    const { r } = await load();
+    await r.reconcileEventReminders('m1', [event], NOW);
+    expect(ln.schedule.mock.calls[0][0].notifications[0].isExactNotification).toBe(false);
+  });
+
+  it('the notification text promises no time: delivery can be late', async () => {
+    const { r } = await load();
+    expect(`${r.REMINDER_TITLE} ${r.REMINDER_BODY}`).not.toMatch(/hour|minute|soon|starts|starting|now|\d/i);
+  });
+
+  it('the Android manifest removes the exact-alarm permission the plugin adds, and adds no other', () => {
+    const manifest = readFileSync(resolve(process.cwd(), 'android/app/src/main/AndroidManifest.xml'), 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+    const uses = manifest.match(/<uses-permission[^>]*EXACT_ALARM[^>]*>/g) ?? [];
+    expect(uses).toEqual(['<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />']);
   });
 
   it('reports a refusal and schedules nothing', async () => {

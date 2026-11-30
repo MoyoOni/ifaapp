@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <application
         android:allowBackup="false"
@@ -51,6 +52,11 @@
     <!-- Android 13+: needed to show any notification (push and event reminders).
          Asked only from a member's action, never at launch. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- @capacitor/local-notifications adds this one. Event reminders are best effort
+         (lib/native/reminders.ts sets isExactNotification: false), so the app does not ask
+         for exact alarms. Never replace it with USE_EXACT_ALARM. Removing this line alone
+         is not enough: without isExactNotification: false the plugin opens a settings screen. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />
     <!-- @capacitor/camera: legacy storage access only on old Android versions;
          Android 13+ uses the system photo picker and needs no media permission. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />

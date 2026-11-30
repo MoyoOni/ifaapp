@@ -559,7 +559,7 @@ Priority: **P0** required for the first native store release · **P1** high · *
 | NT-03 | Payload contract, categories/channels, actions (B-3) | P0 | NT-01 | each category toggled by preferences; actions open the right screen |
 | NT-04 | Tap → route incl. cold start; universal links / App Links + well-known files (B-5) | P0 | NF-07; prod change approval for well-known files | tapping a forum-reply push from killed state opens the thread |
 | NT-05 | Badges + unread counts (B-4) | P1 | NT-03 | badge matches unread count |
-| NT-06 | Local reminders for registered events | P1 | NF-04 | fires offline |
+| NT-06 | Local reminders for registered events | P1 | NF-04 | fires offline. **Best effort, not exact** (decided November 30, 2026): aims for an hour before; Android may deliver any time in the following hour, later under battery saving or Doze, so it can arrive close to or after the start; never early. Text must promise no time. No exact-alarm permission (`SCHEDULE_EXACT_ALARM` removed; `USE_EXACT_ALARM` not allowed) |
 | NT-07 | Notification settings per category; previews hidden by default for private content | P0 | NT-03 | — |
 | NT-08 | iOS Notification Service Extension (images) | P2 | NT-03 | — |
 

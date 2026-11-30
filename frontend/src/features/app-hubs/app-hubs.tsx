@@ -178,7 +178,7 @@ export const CalendarHub: React.FC = () => {
   );
 };
 
-/** "Remind me an hour before" for registered events (app only; local notifications, NT-06). */
+/** "Remind me about an hour before" for registered events (app only; local notifications, NT-06). */
 /** `events` must be the signed-in member's own current registrations (CalendarHub passes exactly that). */
 export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> = ({ ownerId, events }) => {
   const toast = useToast();
@@ -207,7 +207,7 @@ export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> =
     const r = await scheduleEventReminder(ownerId, e);
     if (r.status === 'ok') {
       setScheduled((s) => new Set(s).add(id));
-      toast.success(`We’ll remind you an hour before “${e.title}”.`);
+      toast.success(`We’ll aim to remind you about an hour before “${e.title}”.`);
     } else if (r.status === 'blocked' || r.status === 'denied') {
       toast.error('Notifications are off for Ìlú Àṣẹ. You can turn them on in Settings.');
     } else {
@@ -239,14 +239,14 @@ export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> =
           })}
         </ul>
       </Card>
-      <p className="px-1 mt-2 text-xs text-muted-foreground">Reminders arrive an hour before, even offline. They say “Event reminder” — the event’s name isn’t shown on your lock screen.</p>
+      <p className="px-1 mt-2 text-xs text-muted-foreground">Reminders aim for about an hour before, even offline. Your phone may deliver them later, especially when saving battery. They say “Event reminder” — the event’s name isn’t shown on your lock screen.</p>
       <Dialog open={!!primerFor} onOpenChange={(o) => !o && setPrimerFor(null)}>
         <DialogContent onClose={() => setPrimerFor(null)}>
           <DialogHeader>
             <DialogTitle>Get a reminder before events</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Ìlú Àṣẹ can remind you an hour before events you’ve registered for. The reminder won’t show the event’s name on your lock screen. Next, your phone will ask for permission.
+            Ìlú Àṣẹ can remind you about an hour before events you’ve registered for. Your phone may deliver it later, so don’t rely on it for exact timing. The reminder won’t show the event’s name on your lock screen. Next, your phone will ask for permission.
           </p>
           <DialogFooter>
             <button type="button" onClick={() => setPrimerFor(null)} className="min-h-[44px] px-4 rounded-full text-sm font-medium text-muted-foreground">Not now</button>

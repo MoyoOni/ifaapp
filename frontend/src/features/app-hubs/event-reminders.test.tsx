@@ -39,6 +39,17 @@ describe('EventReminders (Calendar)', () => {
     await waitFor(() => expect(scheduleEventReminder).toHaveBeenCalledWith('m1', ev));
   });
 
+  it('never promises an exact time', async () => {
+    reminderPermission.mockResolvedValue('prompt');
+    scheduleEventReminder.mockResolvedValue({ status: 'ok', value: new Date() });
+    render(<MemoryRouter><EventReminders ownerId="m1" events={[ev]} /></MemoryRouter>);
+    expect(screen.getByText(/aim for about an hour before.*may deliver them later/)).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Remind me' }));
+    expect(await screen.findByText(/don’t rely on it for exact timing/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await waitFor(() => expect(success).toHaveBeenCalledWith(expect.stringContaining('aim to remind you about an hour before')));
+  });
+
   it('skips the explanation once notifications are already allowed', async () => {
     reminderPermission.mockResolvedValue('granted');
     scheduleEventReminder.mockResolvedValue({ status: 'ok', value: new Date() });

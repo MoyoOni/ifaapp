@@ -7,6 +7,11 @@
  * Privacy: the lock screen shows generic text only — an event title can reveal
  * someone's spiritual practice. The event lives in the reminder's internal
  * data (re-validated by links.ts on tap).
+ * Timing: best effort, never exact. Android delivers an inexact alarm any time in
+ * the hour after it is due, and later still under battery saving, so a reminder
+ * can arrive close to the event or after it starts. The text must stay true
+ * whenever it appears. Exact alarms (a permission the member grants in system
+ * settings) are deliberately not used: see isExactNotification below.
  * Lifecycle: every reminder belongs to one member (id and data include the
  * owner). reconcileEventReminders(owner, registrations) cancels reminders that
  * aren't this member's, for events they left, or that have already started,
@@ -26,7 +31,7 @@ export interface ReminderEvent {
 }
 
 export const REMINDER_TITLE = 'Event reminder';
-export const REMINDER_BODY = 'An event you registered for starts in an hour.';
+export const REMINDER_BODY = 'Tap to check the time of an event you registered for.';
 
 interface ReminderExtra {
   kind: 'event-reminder';
@@ -46,7 +51,7 @@ export async function reminderPermission(): Promise<'granted' | 'prompt' | 'deni
   }
 }
 
-/** Remind this long before the start. */
+/** Aim to remind this long before the start (it may arrive later, never earlier). */
 export const REMINDER_LEAD_MS = 60 * 60_000;
 
 /** Stable positive 31-bit id per member + event (notification ids must be integers). */
@@ -75,6 +80,9 @@ export async function scheduleEventReminder(ownerId: string, e: ReminderEvent, n
           title: REMINDER_TITLE,
           body: REMINDER_BODY,
           schedule: { at, allowWhileIdle: true },
+          // Android: the plugin's default (true) opens the system "Alarms & reminders"
+          // screen when the member taps Remind me. The app does not hold that permission.
+          isExactNotification: false,
           channelId: 'events',
           extra: { kind: 'event-reminder', ownerId, eventId: e.id, startDate: e.startDate, link: `/events/${e.slug}` } satisfies ReminderExtra,
         },
