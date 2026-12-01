@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/shared/hooks/use-auth';
 import { getNavItemsForRole } from '@/shared/config/navigation';
-import { enableNotifications, permissions, isNativeApp, scheduleEventReminder, cancelEventReminder, scheduledReminderIds, reminderId, reconcileEventReminders, reminderPermission } from '@/lib/native';
+import { enableNotifications, permissions, isNativeApp, scheduleEventReminder, cancelEventReminder, scheduledReminderIds, reminderId, reconcileEventReminders, reminderPermission, REMINDER_LEAD_MS } from '@/lib/native';
 import { useToast } from '@/shared/components/toast';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/shared/components/ui/dialog';
 import { SearchModal } from '@/shared/components/search-modal';
@@ -180,7 +180,7 @@ export const CalendarHub: React.FC = () => {
   );
 };
 
-/** "Remind me about an hour before" for registered events (app only; local notifications, NT-06). */
+/** "Remind me about two hours before" for registered events (app only; local notifications, NT-06). */
 /** `events` must be the signed-in member's own current registrations (CalendarHub passes exactly that). */
 export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> = ({ ownerId, events }) => {
   const toast = useToast();
@@ -192,7 +192,7 @@ export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> =
     reconcileEventReminders(ownerId, events).then(() => scheduledReminderIds().then(setScheduled));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature]);
-  const upcoming = events.filter((e) => new Date(e.startDate).getTime() - 60 * 60_000 > Date.now());
+  const upcoming = events.filter((e) => new Date(e.startDate).getTime() - REMINDER_LEAD_MS > Date.now());
   const toggle = async (e: HubEvent) => {
     const id = reminderId(ownerId, e.id);
     if (scheduled.has(id)) {
@@ -209,7 +209,7 @@ export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> =
     const r = await scheduleEventReminder(ownerId, e);
     if (r.status === 'ok') {
       setScheduled((s) => new Set(s).add(id));
-      toast.success(`We’ll aim to remind you about an hour before “${e.title}”.`);
+      toast.success(`We’ll aim to remind you about two hours before “${e.title}”.`);
     } else if (r.status === 'blocked' || r.status === 'denied') {
       toast.error('Notifications are off for Ìlú Àṣẹ. You can turn them on in Settings.');
     } else {
@@ -241,14 +241,14 @@ export const EventReminders: React.FC<{ ownerId: string; events: HubEvent[] }> =
           })}
         </ul>
       </Card>
-      <p className="px-1 mt-2 text-xs text-muted-foreground">Reminders aim for about an hour before, even offline. Your phone may deliver them later, especially when saving battery. They say “Event reminder” — the event’s name isn’t shown on your lock screen.</p>
+      <p className="px-1 mt-2 text-xs text-muted-foreground">Reminders aim for about two hours before, even offline. Your phone may deliver them later or not at all, especially when saving battery or if it restarts. They say “Event reminder” — the event’s name isn’t shown on your lock screen.</p>
       <Dialog open={!!primerFor} onOpenChange={(o) => !o && setPrimerFor(null)}>
         <DialogContent onClose={() => setPrimerFor(null)}>
           <DialogHeader>
             <DialogTitle>Get a reminder before events</DialogTitle>
           </DialogHeader>
           <p className="text-sm text-muted-foreground">
-            Ìlú Àṣẹ can remind you about an hour before events you’ve registered for. Your phone may deliver it later, so don’t rely on it for exact timing. The reminder won’t show the event’s name on your lock screen. Next, your phone will ask for permission.
+            Ìlú Àṣẹ can remind you about two hours before events you’ve registered for. Your phone may deliver it later or not at all, so don’t rely on it for exact timing. The reminder won’t show the event’s name on your lock screen. Next, your phone will ask for permission.
           </p>
           <DialogFooter>
             <button type="button" onClick={() => setPrimerFor(null)} className="min-h-[44px] px-4 rounded-full text-sm font-medium text-muted-foreground">Not now</button>

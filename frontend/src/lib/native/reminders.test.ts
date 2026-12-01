@@ -27,12 +27,12 @@ const event = { id: 'ev-1', title: 'Ọdún Ifá gathering', slug: 'odun-ifa', s
 describe('event reminders (NT-06)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('asks permission only when the member taps Remind me, then schedules an hour before with a link', async () => {
+  it('asks permission only when the member taps Remind me, then schedules two hours before with a link', async () => {
     ln.checkPermissions.mockResolvedValue({ display: 'prompt' });
     ln.requestPermissions.mockResolvedValue({ display: 'granted' });
     const { r } = await load();
     const res = await r.scheduleEventReminder('m1', event, NOW);
-    expect(res).toEqual({ status: 'ok', value: new Date(NOW + 4 * 3600_000) });
+    expect(res).toEqual({ status: 'ok', value: new Date(NOW + 3 * 3600_000) });
     expect(ln.requestPermissions).toHaveBeenCalledTimes(1);
     const n = ln.schedule.mock.calls[0][0].notifications[0];
     expect(n).toMatchObject({ id: r.reminderId('m1', 'ev-1'), title: r.REMINDER_TITLE, body: r.REMINDER_BODY, channelId: 'events', extra: { kind: 'event-reminder', ownerId: 'm1', eventId: 'ev-1', link: '/events/odun-ifa' } });
@@ -78,7 +78,7 @@ describe('event reminders (NT-06)', () => {
 
   it('won\'t schedule a reminder that would already be in the past', async () => {
     const { r } = await load();
-    const soon = { ...event, startDate: new Date(NOW + 30 * 60_000).toISOString() };
+    const soon = { ...event, startDate: new Date(NOW + 119 * 60_000).toISOString() };
     await expect(r.scheduleEventReminder('m1', soon, NOW)).resolves.toEqual({ status: 'error', message: 'too-late' });
     expect(ln.checkPermissions).not.toHaveBeenCalled();
   });
@@ -134,7 +134,7 @@ describe('event reminders (NT-06)', () => {
       const { r } = await load();
       const res = await r.reconcileEventReminders('m1', [event], NOW);
       expect(res).toEqual({ cancelled: [], rescheduled: ['ev-1'] });
-      expect(ln.schedule.mock.calls[0][0].notifications[0].schedule.at).toEqual(new Date(NOW + 4 * 3600_000));
+      expect(ln.schedule.mock.calls[0][0].notifications[0].schedule.at).toEqual(new Date(NOW + 3 * 3600_000));
       expect(ln.requestPermissions).not.toHaveBeenCalled(); // reconciliation never prompts
     });
 
@@ -155,7 +155,7 @@ describe('event reminders (NT-06)', () => {
       expect(await r.reconcileEventReminders('m1', [movedFuture], NOW)).toEqual({ cancelled: [], rescheduled: ['ev-1'] });
       expect(ln.cancel).toHaveBeenCalledWith({ notifications: [{ id: pendingFor(event).id }] });
       const scheduled = ln.schedule.mock.calls[0][0].notifications[0];
-      expect(scheduled.schedule.at).toEqual(new Date(new Date(movedFuture.startDate).getTime() - 3600_000));
+      expect(scheduled.schedule.at).toEqual(new Date(new Date(movedFuture.startDate).getTime() - 2 * 3600_000));
       expect(scheduled.extra.startDate).toBe(movedFuture.startDate);
       expect(ln.requestPermissions).not.toHaveBeenCalled();
     });

@@ -17,7 +17,7 @@ export { addToCalendar, buildIcs } from './calendar';
 export { publishWidgetSnapshot, assertWidgetSafe } from './widgets';
 export type { WidgetSnapshot } from './widgets';
 export { files, location, biometrics } from './unsupported-capabilities';
-export { scheduleEventReminder, cancelEventReminder, scheduledReminderIds, reminderId, reconcileEventReminders, reminderPermission, cancelAllEventReminders } from './reminders';
+export { scheduleEventReminder, cancelEventReminder, scheduledReminderIds, reminderId, reconcileEventReminders, reminderPermission, cancelAllEventReminders, REMINDER_LEAD_MS } from './reminders';
 export { startRecording, canRecord, saveDraft, loadDraft, deleteDraft, purgeDrafts, isDraftUsable, DRAFT_MAX_AGE_MS, formatDuration } from './audio';
 export type { Recording, RecorderHandle, AudioDraft } from './audio';
 export { requestPushNotifications as enableNotifications } from '../firebase-messaging';

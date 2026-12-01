@@ -7,9 +7,9 @@
  * Privacy: the lock screen shows generic text only — an event title can reveal
  * someone's spiritual practice. The event lives in the reminder's internal
  * data (re-validated by links.ts on tap).
- * Timing: best effort, never exact. Android delivers an inexact alarm any time in
- * the hour after it is due, and later still under battery saving, so a reminder
- * can arrive close to the event or after it starts. The text must stay true
+ * Timing: best effort, never exact. Aims for two hours before; Android delivers an
+ * inexact alarm any time in the hour after it is due, possibly later or not at all
+ * (battery managers, a phone that is off or restarts in that hour). The text must stay true
  * whenever it appears. Exact alarms (a permission the member grants in system
  * settings) are deliberately not used: see isExactNotification below.
  * Lifecycle: every reminder belongs to one member (id and data include the
@@ -51,8 +51,12 @@ export async function reminderPermission(): Promise<'granted' | 'prompt' | 'deni
   }
 }
 
-/** Aim to remind this long before the start (it may arrive later, never earlier). */
-export const REMINDER_LEAD_MS = 60 * 60_000;
+/**
+ * Aim to remind this long before the start (it may arrive later, never earlier). Two hours, because Android may take up to
+ * an hour to deliver an inexact alarm (measured November 30, 2026): an hour's lead could arrive as the event starts.
+ * It is not a guarantee, and it does not bring back a reminder lost to a restart.
+ */
+export const REMINDER_LEAD_MS = 2 * 60 * 60_000;
 
 /** Stable positive 31-bit id per member + event (notification ids must be integers). */
 export function reminderId(ownerId: string, eventId: string): number {
@@ -164,7 +168,7 @@ export async function reconcileEventReminders(ownerId: string, registered: Remin
       }
       const r = await scheduleEventReminder(ownerId, current, now);
       if (r.status === 'ok') result.rescheduled.push(current.id);
-      else result.cancelled.push(current.id); // e.g. the new date is less than an hour away
+      else result.cancelled.push(current.id); // e.g. the new date is closer than the reminder's lead
     }
   }
   return result;
