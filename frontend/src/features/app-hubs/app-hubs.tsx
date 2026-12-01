@@ -149,7 +149,9 @@ export const CalendarHub: React.FC = () => {
         </section>
       )}
 
-      {isNativeApp && user?.id && <EventReminders ownerId={user.id} events={myEvents} />}
+      {/* Only once registrations have really loaded: while loading (or after an error) the list is empty,
+          and reconciling against that would cancel every reminder this member set. */}
+      {isNativeApp && user?.id && mine.isSuccess && <EventReminders ownerId={user.id} events={myEvents} />}
 
       {canMentor && (mentorship.isLoading || activeMentorship.length > 0) && (
         <section>
