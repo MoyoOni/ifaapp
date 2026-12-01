@@ -22,6 +22,7 @@ import { isNativeApp } from './platform';
 import { fromCapacitorState } from './permissions';
 import { emitAppLink } from './links';
 import type { CapabilityResult } from './types';
+import { recordReminder, forgetReminder, markCatchUpShown, clearCatchUps } from './event-catch-up';
 
 export interface ReminderEvent {
   id: string;
@@ -92,6 +93,7 @@ export async function scheduleEventReminder(ownerId: string, e: ReminderEvent, n
         },
       ],
     });
+    recordReminder(ownerId, e.id, at.getTime());
     return { status: 'ok', value: at };
   } catch (err) {
     return { status: 'error', message: String((err as Error)?.message ?? err) };
@@ -100,12 +102,14 @@ export async function scheduleEventReminder(ownerId: string, e: ReminderEvent, n
 
 export async function cancelEventReminder(ownerId: string, eventId: string): Promise<void> {
   if (!isNativeApp) return;
+  forgetReminder(ownerId, eventId);
   await LocalNotifications.cancel({ notifications: [{ id: reminderId(ownerId, eventId) }] }).catch(() => {});
 }
 
 /** Logout / account change: no member's reminders survive on this device. */
 export async function cancelAllEventReminders(): Promise<number> {
   if (!isNativeApp) return 0;
+  clearCatchUps(); // first, and synchronously: sign-out must not depend on the plugin answering
   try {
     const ids = (await LocalNotifications.getPending()).notifications
       .filter((n) => (n.extra as Partial<ReminderExtra> | undefined)?.kind === 'event-reminder')
@@ -150,6 +154,9 @@ export async function reconcileEventReminders(ownerId: string, registered: Remin
     // old date has passed but which was moved to the future still gets a reminder.
     if (!ownerId || extra.ownerId !== ownerId || !current) {
       // Another member's (account switch) or an event they left / that disappeared.
+      // Not once it has started: Calendar's list leaves out events begun over six hours ago, so a long event can be
+      // missing here while the member is still registered. The catch-up notice checks registrations itself.
+      if (extra.ownerId && extra.startDate && new Date(extra.startDate).getTime() > now) forgetReminder(extra.ownerId, extra.eventId);
       await LocalNotifications.cancel({ notifications: [{ id: n.id }] }).catch(() => {});
       result.cancelled.push(extra.eventId);
       continue;
@@ -178,7 +185,9 @@ export async function reconcileEventReminders(ownerId: string, registered: Remin
 export function initReminderTaps(): void {
   if (!isNativeApp) return;
   LocalNotifications.addListener('localNotificationActionPerformed', ({ notification }) => {
-    const link = (notification.extra as { link?: string } | undefined)?.link;
+    const extra = notification.extra as Partial<ReminderExtra> | undefined;
+    if (extra?.ownerId && extra.eventId) markCatchUpShown(extra.ownerId, extra.eventId);
+    const link = extra?.link;
     if (link) emitAppLink(link);
   }).catch(() => {});
 }

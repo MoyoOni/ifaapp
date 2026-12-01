@@ -187,4 +187,74 @@ describe('event reminders (NT-06)', () => {
       expect(ln.cancel).toHaveBeenCalledWith({ notifications: [{ id: pendingFor(event).id }, { id: pendingFor(other, other.startDate, 'm2').id }] });
     });
   });
+
+  describe('keeps the catch-up record in step (event-catch-up.ts)', () => {
+    const KEY = 'event-catch-up.v1';
+    const rec = () => JSON.parse(localStorage.getItem(KEY) ?? '[]') as Array<{ ownerId: string; eventId: string; dueAt: number; shown: boolean }>;
+    const pend = (startDate: string, ownerId = 'm1') => ({ id: 7, extra: { kind: 'event-reminder', ownerId, eventId: 'ev-1', startDate, link: '/events/odun-ifa' } });
+    beforeEach(() => {
+      localStorage.clear();
+      ln.checkPermissions.mockResolvedValue({ display: 'granted' });
+    });
+
+    it('setting a reminder records when it is due, two hours before', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      expect(rec()).toEqual([{ ownerId: 'm1', eventId: 'ev-1', dueAt: NOW + 3 * 3600_000, shown: false }]);
+    });
+    it('a reminder that could not be set records nothing', async () => {
+      const { r } = await load();
+      ln.schedule.mockRejectedValueOnce(new Error('no'));
+      await r.scheduleEventReminder('m1', event, NOW);
+      ln.checkPermissions.mockResolvedValue({ display: 'denied' });
+      await r.scheduleEventReminder('m1', event, NOW);
+      expect(rec()).toEqual([]);
+    });
+    it('turning it off forgets it', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      await r.cancelEventReminder('m1', 'ev-1');
+      expect(rec()).toEqual([]);
+    });
+    it('sign-out clears it even if the plugin never answers', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      ln.getPending.mockReturnValue(new Promise(() => {}));
+      void r.cancelAllEventReminders();
+      expect(rec()).toEqual([]);
+    });
+    it('opening the reminder itself marks it as seen', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      r.initReminderTaps();
+      ln.addListener.mock.calls.find(([e]) => e === 'localNotificationActionPerformed')![1]({ notification: pend(event.startDate) });
+      expect(rec()[0].shown).toBe(true);
+    });
+    it('leaving an upcoming event forgets it', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      ln.getPending.mockResolvedValue({ notifications: [pend(event.startDate)] });
+      await r.reconcileEventReminders('m1', [], NOW);
+      expect(rec()).toEqual([]);
+    });
+    it('a long event Calendar no longer lists (begun over six hours ago) is kept', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      ln.getPending.mockResolvedValue({ notifications: [pend(event.startDate)] });
+      await r.reconcileEventReminders('m1', [], NOW + 12 * 3600_000);
+      expect(rec()).toHaveLength(1);
+    });
+    it('a moved event records its new time', async () => {
+      const { r } = await load();
+      await r.scheduleEventReminder('m1', event, NOW);
+      ln.getPending.mockResolvedValue({ notifications: [pend(event.startDate)] });
+      await r.reconcileEventReminders('m1', [{ ...event, startDate: new Date(NOW + 9 * 3600_000).toISOString() }], NOW);
+      expect(rec().map((e) => e.dueAt)).toEqual([NOW + 7 * 3600_000]);
+    });
+    it('the website records nothing', async () => {
+      const { r } = await load(false);
+      await r.scheduleEventReminder('m1', event, NOW);
+      expect(rec()).toEqual([]);
+    });
+  });
 });

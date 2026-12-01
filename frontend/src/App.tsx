@@ -8,6 +8,7 @@ import { UserRole } from '@common';
 import OfflineIndicator from './shared/components/offline-indicator';
 import ServerUnreachableBanner from './shared/components/server-unreachable-banner';
 import { RouteFallback } from './shared/components/route-fallback';
+import { EventCatchUpNotice } from './features/app-hubs/event-catch-up-notice';
 import { shouldUseNativeShell } from './shared/components/app-shell/use-native-shell';
 
 // ============================================
@@ -148,6 +149,7 @@ function App() {
             <div className="App bg-background text-foreground" role="main"> {/* Apply theme variables globally */}
               <OfflineIndicator />
               <ServerUnreachableBanner />
+              <EventCatchUpNotice />
               <React.Suspense fallback={<RouteFallback />}>
                 <div id="main-content" tabIndex={-1} className="outline-none">
                   <Routes>
