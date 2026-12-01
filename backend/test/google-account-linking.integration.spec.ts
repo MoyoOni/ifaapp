@@ -10,11 +10,18 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { OAuth2Client } from 'google-auth-library';
+import * as bcrypt from 'bcrypt';
 import * as request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { GlobalExceptionFilter } from '../src/common/filters/global-exception.filter';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { SesEmailService } from '../src/shared/services/ses-email.service';
+
+jest.mock('bcrypt', () => {
+  const real = jest.requireActual('bcrypt');
+  return { ...real, compare: jest.fn(real.compare) };
+});
+const actualBcrypt = jest.requireActual<typeof import('bcrypt')>('bcrypt');
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -46,7 +53,7 @@ describe('Google account linking and recovery (integration)', () => {
   };
   const reset = async (address: string, password: string) => {
     await http().post('/auth/forgot-password').send({ email: address }).expect(200);
-    await http().post('/auth/reset-password').send({ token: tokenFrom(address, 'reset-password'), newPassword: password }).expect(200);
+    await http().post('/auth/reset-password').send({ token: tokenFrom(address, 'reset-password'), password }).expect(200);
   };
   const requestChange = (token: string, newEmail: string, currentPassword: string) =>
     http().post('/auth/change-email').set('Authorization', `Bearer ${token}`).send({ newEmail, currentPassword });
@@ -170,27 +177,30 @@ describe('Google account linking and recovery (integration)', () => {
   });
 
   describe('a reset racing the old password (the reset lands after that password was checked)', () => {
-    /** Makes the reset land exactly between the bcrypt check and the write. */
+    /**
+     * Runs a real reset immediately after the real bcrypt check passes, before the caller writes. Hooked on bcrypt, not on
+     * a Prisma client: several modules provide their own PrismaService, so app.get() need not be the one AuthService uses.
+     */
     const resetAfterPasswordCheck = (address: string) => {
-      const hash = jest.requireActual<typeof import('bcrypt')>('bcrypt');
-      let done = false;
-      const original = prisma.$transaction.bind(prisma);
-      return jest.spyOn(prisma, '$transaction').mockImplementation(async (...args: unknown[]) => {
-        if (!done) {
-          done = true;
-          await prisma.user.update({ where: { email: address }, data: { passwordHash: await hash.hash(OWNER, 4), passwordChangedAt: new Date(Date.now() - 2000) } });
+      const state = { landed: 0 };
+      (bcrypt.compare as jest.Mock).mockImplementation(async (plain: string, hash: string) => {
+        const matches = await actualBcrypt.compare(plain, hash);
+        if (matches && state.landed === 0) {
+          state.landed++;
+          await reset(address, OWNER);
         }
-        return (original as (...a: unknown[]) => unknown)(...args) as never;
+        return matches;
       });
+      return state;
     };
+    afterEach(() => (bcrypt.compare as jest.Mock).mockImplementation(actualBcrypt.compare));
 
     it('a password change loses to the reset', async () => {
       const address = email();
       const member = await register(address);
-      const spy = resetAfterPasswordCheck(address);
+      const race = resetAfterPasswordCheck(address);
       await http().post('/auth/change-password').set('Authorization', `Bearer ${member.accessToken}`).send({ currentPassword: ATTACKER, newPassword: 'AttackerAgain789!' }).expect(400);
-      expect(spy).toHaveBeenCalled();
-      spy.mockRestore();
+      expect(race.landed).toBe(1); // the interleave really happened
       await login(address, 'AttackerAgain789!').expect(401);
       await login(address, OWNER).expect(200);
     });
@@ -198,10 +208,9 @@ describe('Google account linking and recovery (integration)', () => {
     it('an email change request loses to the reset', async () => {
       const address = email();
       const member = await register(address);
-      const spy = resetAfterPasswordCheck(address);
+      const race = resetAfterPasswordCheck(address);
       await requestChange(member.accessToken, email(), ATTACKER).expect(400);
-      expect(spy).toHaveBeenCalled();
-      spy.mockRestore();
+      expect(race.landed).toBe(1); // the interleave really happened
       expect(await prisma.emailChangeToken.count({ where: { userId: member.user.id } })).toBe(0);
     });
   });
