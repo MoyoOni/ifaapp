@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useMemo } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { UserRole, AdminSubRole } from '@common';
 import api from '@/lib/api';
@@ -12,7 +12,9 @@ import type { User } from '@/types/user';
 import type { AuthResponse } from '@/types/api/auth';
 import { mapAuthUserToUser, mapDemoUserToUser } from '@/types/api/mappers/auth.mapper';
 import { tokenStore, type AuthPayload } from '@/lib/token-store';
-import { cancelAllEventReminders } from '@/lib/native/reminders';
+import { cancelAllEventReminders, keepOnlyRemindersOf, REMINDER_CLEANUP_SLOW_MS } from '@/lib/native/reminders';
+import { isNativeApp } from '@/lib/native/platform';
+import { ReminderCheckScreen } from '@/shared/components/reminder-check-screen';
 
 interface AuthState {
   user: User | null;
@@ -29,7 +31,20 @@ type AuthContextValue = AuthState & {
   setTokenCheck: (authenticated: boolean) => void;
   devLogin: (role: UserRole) => void;
   impersonate: (userId: string, reason: string) => Promise<void>;
+  /** App only: set while the reminder check is slow or has failed. AuthProvider then shows ReminderCheckScreen. */
+  reminderProblem?: { problem: 'slow' | 'failed'; busy: boolean; retry: () => void };
 };
+
+/** App only: the check that this device holds none of another member's event reminders (keepOnlyRemindersOf). */
+interface ReminderCheck {
+  /** Which sign-in it is for. */
+  cycle: number;
+  ready: boolean;
+  /** Set once the check has been slow or has failed; stays until it succeeds, so Try again keeps the screen up. */
+  problem: 'slow' | 'failed' | null;
+  /** The latest attempt started less than REMINDER_CLEANUP_SLOW_MS ago and hasn't answered. */
+  busy: boolean;
+}
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
@@ -108,6 +123,57 @@ function useAuthState(): AuthContextValue {
       setLogContext({ userId: userData.id });
     }
   }, [userData]);
+
+  // App only: before any signed-in screen, this device must hold no other member's event reminders. A session can end
+  // without a sign-out (it expires) and someone else can then sign in on the same phone: the previous member's reminder
+  // would still arrive, and tapping it would show which event they registered for. Same member: theirs are kept.
+  // Fails closed: only a confirmed cleanup lets the member in. A slow or failing plugin keeps them on ReminderCheckScreen
+  // (Try again, Sign out), never on a signed-in screen. A reminder tap is still checked again (reminders.ts).
+  const memberId = user?.id;
+  const [reminderCheck, setReminderCheck] = useState<ReminderCheck | null>(null);
+  const [reminderAttempt, setReminderAttempt] = useState(0);
+  // Results count only for the member, and the sign-in, they were started for: a member signing out and in again starts over.
+  const reminderCycle = useRef<{ member: string | undefined; id: number }>({ member: undefined, id: 0 });
+  const latestReminderRun = useRef(0);
+  useEffect(() => {
+    if (reminderCycle.current.member !== memberId) reminderCycle.current = { member: memberId, id: reminderCycle.current.id + 1 };
+    if (!isNativeApp || !memberId) {
+      setReminderCheck(null);
+      return;
+    }
+    const cycle = reminderCycle.current.id;
+    const run = ++latestReminderRun.current;
+    const current = () => reminderCycle.current.id === cycle;
+    // A retry keeps the screen up (problem stays); a new member starts with none.
+    setReminderCheck((c) => (c?.cycle === cycle ? { ...c, busy: true } : { cycle, ready: false, problem: null, busy: true }));
+    let answered = false;
+    const slow = setTimeout(() => {
+      if (answered || !current() || latestReminderRun.current !== run) return;
+      logger.warn('[useAuth] reminder check is slow; keeping signed-in screens closed');
+      setReminderCheck((c) => (c?.cycle === cycle && !c.ready ? { ...c, busy: false, problem: c.problem ?? 'slow' } : c));
+    }, REMINDER_CLEANUP_SLOW_MS);
+    void keepOnlyRemindersOf(memberId)
+      .catch(() => false)
+      .then((ok) => {
+        answered = true;
+        clearTimeout(slow);
+        if (!current()) return;
+        // Any attempt that succeeds for this sign-in lets the member in, including one that was slow.
+        if (ok) setReminderCheck({ cycle, ready: true, problem: null, busy: false });
+        else if (latestReminderRun.current === run) {
+          logger.warn('[useAuth] reminder check failed; keeping signed-in screens closed');
+          setReminderCheck((c) => (c?.cycle === cycle && !c.ready ? { ...c, busy: false, problem: 'failed' } : c));
+        }
+      });
+    return () => clearTimeout(slow);
+  }, [memberId, reminderAttempt]);
+  // Decided from this render, not from the effect: a new member is shut out from their very first render.
+  const reminderCheckCurrent = reminderCheck?.cycle === reminderCycle.current.id && reminderCycle.current.member === memberId ? reminderCheck : null;
+  const remindersPending = isNativeApp && !!memberId && !reminderCheckCurrent?.ready;
+  const reminderProblem =
+    remindersPending && reminderCheckCurrent?.problem
+      ? { problem: reminderCheckCurrent.problem, busy: reminderCheckCurrent.busy, retry: () => setReminderAttempt((n) => n + 1) }
+      : undefined;
 
   // Handle initialization state
   useEffect(() => {
@@ -303,7 +369,8 @@ function useAuthState(): AuthContextValue {
   return {
     user,
     isAuthenticated,
-    isLoading: isInitializing || (isLoading && !user && !isDevModeActive()),
+    isLoading: isInitializing || remindersPending || (isLoading && !user && !isDevModeActive()),
+    reminderProblem,
     login,
     quickAccess,
     register,
@@ -363,7 +430,13 @@ function useAuthState(): AuthContextValue {
  */
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useAuthState();
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  const problem = value.reminderProblem;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      {problem && <ReminderCheckScreen problem={problem.problem} busy={problem.busy} onRetry={problem.retry} onSignOut={value.logout} />}
+    </AuthContext.Provider>
+  );
 }
 
 /**

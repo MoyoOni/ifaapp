@@ -85,10 +85,18 @@ export function clearCatchUps(): void {
  * one without a sign-out (an expired session), must never show or keep the previous member's events.
  */
 export function hasCatchUpCandidates(ownerId: string, now = Date.now()): boolean {
+  keepCatchUpsOnlyFor(ownerId);
+  return read().some((e) => e.ownerId === ownerId && !e.shown && e.dueAt <= now);
+}
+
+/**
+ * Account change: forget every other member's records. This member's stay, so signing in again keeps their notices.
+ * False if another member's records are still stored (the write failed).
+ */
+export function keepCatchUpsOnlyFor(ownerId: string): boolean {
   const all = read();
   const own = all.filter((e) => e.ownerId === ownerId);
-  if (own.length !== all.length) write(own);
-  return own.some((e) => !e.shown && e.dueAt <= now);
+  return own.length === all.length || write(own);
 }
 
 /** With no end date, the start: once it has begun, nothing can establish that it hasn't ended. */

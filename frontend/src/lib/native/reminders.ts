@@ -16,13 +16,19 @@
  * owner). reconcileEventReminders(owner, registrations) cancels reminders that
  * aren't this member's, for events they left, or that have already started,
  * and moves ones whose time changed. Logout cancels them all.
+ * Account change: a session can end without a sign-out (it expires), and another member can then sign in on the same
+ * phone. keepOnlyRemindersOf(member) runs at every sign-in and app start, and the app shows no signed-in screen until it
+ * has confirmed that none of another member's reminders is left (use-auth.tsx): a plugin error or a slow plugin keeps the
+ * member on a "getting ready" screen with Try again, never lets them in. A tap is checked against the signed-in member
+ * again before its event opens.
+ * Android's cancel() stops the alarm but leaves an already-shown reminder in the tray, so the tray is cleared separately.
  */
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { isNativeApp } from './platform';
 import { fromCapacitorState } from './permissions';
 import { emitAppLink } from './links';
 import type { CapabilityResult } from './types';
-import { recordReminder, forgetReminder, markCatchUpShown, clearCatchUps } from './event-catch-up';
+import { recordReminder, forgetReminder, markCatchUpShown, clearCatchUps, keepCatchUpsOnlyFor } from './event-catch-up';
 
 export interface ReminderEvent {
   id: string;
@@ -106,18 +112,92 @@ export async function cancelEventReminder(ownerId: string, eventId: string): Pro
   await LocalNotifications.cancel({ notifications: [{ id: reminderId(ownerId, eventId) }] }).catch(() => {});
 }
 
-/** Logout / account change: no member's reminders survive on this device. */
+/**
+ * After this long without a confirmed keepOnlyRemindersOf, the app says it is still getting ready and offers Try again
+ * (use-auth.tsx). It never lets the member in on a timeout.
+ */
+export const REMINDER_CLEANUP_SLOW_MS = 3000;
+
+type Stored = { id: number; extra?: unknown };
+type Shown = { id: number; title?: string; body?: string; extra?: unknown };
+const reminderExtra = (n: Stored) => {
+  const extra = n.extra as Partial<ReminderExtra> | undefined;
+  return extra?.kind === 'event-reminder' ? extra : null;
+};
+
+/** Event reminders the plugin still holds: scheduled, already shown, or lost. Throws if the plugin can't answer. */
+async function storedReminders(): Promise<Array<{ id: number; ownerId?: string }>> {
+  return (await LocalNotifications.getPending()).notifications.flatMap((n) => {
+    const extra = reminderExtra(n);
+    return extra ? [{ id: n.id, ownerId: extra.ownerId }] : [];
+  });
+}
+
+/**
+ * Reminders in the notification tray (shown, not yet tapped), except `keepOwner`'s. iOS hands back a shown notification's
+ * data, so its owner is read directly. Android doesn't: there, `ids` and `keep` come from the plugin's own records, and
+ * anything else with the reminder's text counts as someone else's.
+ */
+function remindersInTray<T extends Shown>(tray: T[], ids: Set<number>, keepOwner?: string, keep: Set<number> = new Set()): T[] {
+  return tray.filter((n) => {
+    const extra = reminderExtra(n);
+    const isReminder = !!extra || ids.has(n.id) || (n.title === REMINDER_TITLE && n.body === REMINDER_BODY);
+    const theirs = keep.has(n.id) || (!!keepOwner && extra?.ownerId === keepOwner);
+    return isReminder && !theirs;
+  });
+}
+
+/** Logout: no member's reminders survive on this device, scheduled or in the tray. Best effort; never rejects. */
 export async function cancelAllEventReminders(): Promise<number> {
   if (!isNativeApp) return 0;
   clearCatchUps(); // first, and synchronously: sign-out must not depend on the plugin answering
+  const ids = await storedReminders().then((r) => r.map((n) => n.id)).catch(() => [] as number[]);
   try {
-    const ids = (await LocalNotifications.getPending()).notifications
-      .filter((n) => (n.extra as Partial<ReminderExtra> | undefined)?.kind === 'event-reminder')
-      .map((n) => ({ id: n.id }));
-    if (ids.length) await LocalNotifications.cancel({ notifications: ids });
+    const shown = remindersInTray((await LocalNotifications.getDeliveredNotifications()).notifications, new Set(ids));
+    if (shown.length) await LocalNotifications.removeDeliveredNotifications({ notifications: shown });
+  } catch {
+    // the next sign-in checks again (keepOnlyRemindersOf), and a tap is checked against the signed-in member
+  }
+  try {
+    if (ids.length) await LocalNotifications.cancel({ notifications: ids.map((id) => ({ id })) });
     return ids.length;
   } catch {
     return 0;
+  }
+}
+
+/** What another member still has on this device: reminder records and reminders in the tray. Throws if it can't tell. */
+async function othersLeft(ownerId: string) {
+  const stored = await storedReminders();
+  const tray = (await LocalNotifications.getDeliveredNotifications()).notifications;
+  const own = new Set(stored.filter((r) => r.ownerId === ownerId).map((r) => r.id));
+  const records = stored.filter((r) => r.ownerId !== ownerId).map((r) => r.id);
+  return { records, shown: remindersInTray(tray, new Set(records), ownerId, own) };
+}
+
+/**
+ * Sign-in or app start as `ownerId`: every other member's reminders go (scheduled, in the tray, and their catch-up
+ * records); this member's stay. Covers a sign-in after an expired session, which never went through logout.
+ * True only once the plugin has confirmed, by reading back, that none of them is left. A plugin error is false, never
+ * "nothing to remove". Never rejects.
+ */
+export async function keepOnlyRemindersOf(ownerId: string): Promise<boolean> {
+  if (!isNativeApp) return true;
+  if (!ownerId) return false;
+  try {
+    const catchUpsGone = keepCatchUpsOnlyFor(ownerId);
+    // Twice at most: a reminder can arrive between the tray read and cancel(), and Android's cancel() keeps the record
+    // of one that is showing. The second pass takes it out of the tray and then deletes its record.
+    for (let pass = 0; ; pass++) {
+      const left = await othersLeft(ownerId);
+      if (!left.records.length && !left.shown.length) return catchUpsGone;
+      if (pass === 2) return false;
+      // Tray first: Android's cancel() deletes the record only of a reminder that isn't showing.
+      if (left.shown.length) await LocalNotifications.removeDeliveredNotifications({ notifications: left.shown });
+      if (left.records.length) await LocalNotifications.cancel({ notifications: left.records.map((id) => ({ id })) });
+    }
+  } catch {
+    return false;
   }
 }
 
@@ -181,13 +261,19 @@ export async function reconcileEventReminders(ownerId: string, registered: Remin
   return result;
 }
 
-/** Call once at startup: tapping a reminder opens its event. */
-export function initReminderTaps(): void {
+/**
+ * Call once at startup: tapping a reminder opens its event, but only for the member it belongs to. Anyone else (another
+ * member, or nobody signed in) gets the app as it is: opening the event would show which event someone registered for.
+ */
+export function initReminderTaps(signedInMember: () => string | null | undefined): void {
   if (!isNativeApp) return;
   LocalNotifications.addListener('localNotificationActionPerformed', ({ notification }) => {
-    const extra = notification.extra as Partial<ReminderExtra> | undefined;
-    if (extra?.ownerId && extra.eventId) markCatchUpShown(extra.ownerId, extra.eventId);
-    const link = extra?.link;
+    const extra = reminderExtra(notification);
+    if (extra) {
+      if (!extra.ownerId || extra.ownerId !== signedInMember()) return;
+      if (extra.eventId) markCatchUpShown(extra.ownerId, extra.eventId);
+    }
+    const link = (notification.extra as { link?: string } | undefined)?.link;
     if (link) emitAppLink(link);
   }).catch(() => {});
 }

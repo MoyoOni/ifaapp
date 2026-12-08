@@ -13,6 +13,7 @@ import { logger } from '@/shared/utils/logger';
 import { isNativeApp, currentPlatform } from './platform';
 import { initDeepLinks } from './links';
 import { initReminderTaps } from './reminders';
+import { tokenStore } from '@/lib/token-store';
 import { PushNotifications } from '@capacitor/push-notifications';
 
 export { isNativeApp };
@@ -101,7 +102,8 @@ export function initNativeShell(): void {
     });
 
     initDeepLinks();
-    initReminderTaps();
+    // The session is loaded before the first render, so this already knows who is signed in when a tap opens the app.
+    initReminderTaps(() => tokenStore.getClaims()?.userId);
     ensureNotificationChannels();
 
     // Keep the focused field visible when the on-screen keyboard opens.

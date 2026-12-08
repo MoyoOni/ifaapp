@@ -9,6 +9,8 @@ const ln = {
   cancel: vi.fn().mockResolvedValue(undefined),
   getPending: vi.fn(),
   addListener: vi.fn().mockResolvedValue({}),
+  getDeliveredNotifications: vi.fn().mockResolvedValue({ notifications: [] }),
+  removeDeliveredNotifications: vi.fn().mockResolvedValue(undefined),
 };
 
 async function load(native = true) {
@@ -22,6 +24,7 @@ async function load(native = true) {
 }
 
 const NOW = Date.UTC(2026, 10, 24, 12, 0, 0);
+const r0 = { REMINDER_TITLE: 'Event reminder', REMINDER_BODY: 'Tap to check the time of an event you registered for.' };
 const event = { id: 'ev-1', title: 'Ọdún Ifá gathering', slug: 'odun-ifa', startDate: new Date(NOW + 5 * 3600_000).toISOString() };
 
 describe('event reminders (NT-06)', () => {
@@ -95,14 +98,200 @@ describe('event reminders (NT-06)', () => {
     expect(Number.isInteger(r.reminderId('m1', 'x')) && r.reminderId('m1', 'x') > 0).toBe(true);
   });
 
-  it('tapping a reminder opens its event', async () => {
-    const { r, links } = await load();
-    r.initReminderTaps();
-    const seen: string[] = [];
-    links.onAppLink((l) => seen.push(l.path));
-    const handler = ln.addListener.mock.calls.find(([e]) => e === 'localNotificationActionPerformed')![1];
-    handler({ notification: { extra: { link: '/events/odun-ifa' } } });
-    expect(seen).toEqual(['/events/odun-ifa']);
+  describe('tapping a reminder', () => {
+    const reminder = (ownerId?: string) => ({ notification: { id: 7, extra: { kind: 'event-reminder', ...(ownerId ? { ownerId } : {}), eventId: 'ev-1', link: '/events/odun-ifa' } } });
+    const tap = async (signedIn: string | null, n: unknown) => {
+      const { r, links } = await load();
+      r.initReminderTaps(() => signedIn);
+      const seen: string[] = [];
+      links.onAppLink((l) => seen.push(l.path));
+      ln.addListener.mock.calls.find(([e]) => e === 'localNotificationActionPerformed')![1](n);
+      return seen;
+    };
+    beforeEach(() => localStorage.clear());
+
+    it('opens its event for the member it belongs to', async () => {
+      expect(await tap('m1', reminder('m1'))).toEqual(['/events/odun-ifa']);
+    });
+    it('does not open it while another member is signed in (it would show which event the first registered for)', async () => {
+      localStorage.setItem('event-catch-up.v1', JSON.stringify([{ ownerId: 'm1', eventId: 'ev-1', dueAt: 1, shown: false }]));
+      expect(await tap('m2', reminder('m1'))).toEqual([]);
+      expect(JSON.parse(localStorage.getItem('event-catch-up.v1')!)[0].shown).toBe(false); // not marked seen by someone else's tap
+    });
+    it('does not open it when nobody is signed in', async () => {
+      expect(await tap(null, reminder('m1'))).toEqual([]);
+    });
+    it('does not open a reminder with no owner', async () => {
+      expect(await tap('m1', reminder())).toEqual([]);
+    });
+    it('other notifications with a link still open', async () => {
+      expect(await tap(null, { notification: { extra: { link: '/forum' } } })).toEqual(['/forum']);
+    });
+  });
+
+  describe('account change: only the signed-in member\'s reminders stay (keepOnlyRemindersOf)', () => {
+    const KEY = 'event-catch-up.v1';
+    type Held = { id: number; extra: Record<string, unknown> };
+    type InTray = { id: number; tag: string; title: string; body: string; extra?: Record<string, unknown> };
+    const held = (id: number, ownerId: string | undefined, eventId = 'ev-1'): Held => ({ id, extra: { kind: 'event-reminder', ownerId, eventId, startDate: event.startDate, link: '/events/odun-ifa' } });
+    const inTray = (id: number, text = true): InTray => ({ id, tag: 'x', title: text ? 'Event reminder' : 'Forum reply', body: text ? 'Tap to check the time of an event you registered for.' : 'Someone answered' });
+    /**
+     * The plugin as Android 8.3.1 behaves (LocalNotificationManager.cancel): cancel() deletes the record of a reminder
+     * that isn't showing and keeps the record of one that is. removeDeliveredNotifications takes it out of the tray.
+     */
+    const device = (pending: Held[], tray: InTray[]) => {
+      const d = { pending: [...pending], tray: [...tray] };
+      ln.getPending.mockImplementation(async () => ({ notifications: [...d.pending] }));
+      ln.getDeliveredNotifications.mockImplementation(async () => ({ notifications: [...d.tray] }));
+      ln.removeDeliveredNotifications.mockImplementation(async ({ notifications }: { notifications: InTray[] }) => {
+        d.tray = d.tray.filter((n) => !notifications.some((x) => x.id === n.id));
+      });
+      ln.cancel.mockImplementation(async ({ notifications }: { notifications: Array<{ id: number }> }) => {
+        d.pending = d.pending.filter((n) => !notifications.some((x) => x.id === n.id) || d.tray.some((t) => t.id === n.id));
+      });
+      return d;
+    };
+    beforeEach(() => {
+      localStorage.clear();
+      ln.getPending.mockReset();
+      ln.getDeliveredNotifications.mockReset().mockResolvedValue({ notifications: [] });
+      ln.removeDeliveredNotifications.mockReset().mockResolvedValue(undefined);
+      ln.cancel.mockReset().mockResolvedValue(undefined);
+    });
+
+    it('cancels another member\'s reminders, keeps this member\'s, and confirms it by reading back', async () => {
+      const d = device([held(1, 'm1'), held(2, 'm2'), held(3, 'm1', 'ev-2'), held(4, undefined), { id: 9, extra: { kind: 'other' } }], []);
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      expect(ln.cancel).toHaveBeenCalledTimes(1);
+      expect(ln.cancel).toHaveBeenCalledWith({ notifications: [{ id: 1 }, { id: 3 }, { id: 4 }] }); // one with no owner isn't this member's
+      expect(d.pending.map((n) => n.id)).toEqual([2, 9]);
+      expect(ln.getPending).toHaveBeenCalledTimes(2);
+    });
+    it('the same member signing in again keeps everything', async () => {
+      const d = device([held(1, 'm1'), held(3, 'm1', 'ev-2')], [inTray(1)]);
+      localStorage.setItem(KEY, JSON.stringify([{ ownerId: 'm1', eventId: 'ev-1', dueAt: 1, shown: false }]));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m1')).resolves.toBe(true);
+      expect(ln.cancel).not.toHaveBeenCalled();
+      expect(ln.removeDeliveredNotifications).not.toHaveBeenCalled();
+      expect(d.tray).toEqual([inTray(1)]);
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toHaveLength(1);
+    });
+    it('takes another member\'s shown reminder out of the tray first (Android keeps the record of one still showing)', async () => {
+      const d = device([held(1, 'm1'), held(2, 'm2')], [inTray(1), inTray(2), inTray(5, false)]);
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      expect(ln.removeDeliveredNotifications).toHaveBeenCalledWith({ notifications: [inTray(1)] });
+      expect(ln.removeDeliveredNotifications.mock.invocationCallOrder[0]).toBeLessThan(ln.cancel.mock.invocationCallOrder[0]);
+      expect(d.tray).toEqual([inTray(2), inTray(5, false)]);
+      expect(d.pending.map((n) => n.id)).toEqual([2]);
+    });
+    it('a reminder in the tray that the plugin no longer knows is removed by its text', async () => {
+      const d = device([held(2, 'm2')], [inTray(8), inTray(2)]);
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      expect(ln.removeDeliveredNotifications).toHaveBeenCalledWith({ notifications: [inTray(8)] });
+      expect(d.tray).toEqual([inTray(2)]);
+    });
+    it('iOS: a shown notification carries its owner, so this member\'s stays and another\'s goes, whatever the text', async () => {
+      const mine = { ...inTray(11), extra: { kind: 'event-reminder', ownerId: 'm2', eventId: 'ev-1' } };
+      const theirs = { ...inTray(12), title: 'changed', body: 'changed', extra: { kind: 'event-reminder', ownerId: 'm1', eventId: 'ev-1' } };
+      const forum = { ...inTray(13, false), extra: { kind: 'forum' } };
+      device([], [mine, theirs, forum]); // iOS lists only reminders not yet shown
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      expect(ln.removeDeliveredNotifications).toHaveBeenCalledWith({ notifications: [theirs] });
+    });
+    it('a reminder that arrives during the cleanup is caught by the second pass', async () => {
+      const d = device([held(1, 'm1')], []);
+      ln.cancel.mockImplementationOnce(async () => {
+        d.tray.push(inTray(1)); // shown just before cancel(): Android keeps its record
+      });
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      expect(d.tray).toEqual([]);
+      expect(d.pending).toEqual([]);
+      expect(ln.cancel).toHaveBeenCalledTimes(2);
+    });
+    it('false if another member\'s reminder is still there after two passes', async () => {
+      device([held(1, 'm1')], []);
+      ln.cancel.mockResolvedValue(undefined); // resolves, but nothing goes
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+      expect(ln.cancel).toHaveBeenCalledTimes(2);
+    });
+    it('false if another member\'s reminder stays in the tray', async () => {
+      device([], [inTray(8)]);
+      ln.removeDeliveredNotifications.mockResolvedValue(undefined);
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+    });
+    it('a plugin error is never "nothing to remove": false when the plugin cannot list reminders, and nothing is touched', async () => {
+      device([held(1, 'm1')], [inTray(1)]);
+      ln.getPending.mockRejectedValue(new Error('no'));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+      expect(ln.cancel).not.toHaveBeenCalled();
+      expect(ln.removeDeliveredNotifications).not.toHaveBeenCalled();
+    });
+    it('false when the tray cannot be read', async () => {
+      device([held(1, 'm1')], []);
+      ln.getDeliveredNotifications.mockRejectedValue(new Error('no'));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+    });
+    it('false when taking a reminder out of the tray fails: the error ends the attempt, it is not retried as if nothing happened', async () => {
+      device([held(1, 'm1')], [inTray(1)]);
+      ln.removeDeliveredNotifications.mockRejectedValue(new Error('no'));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+      expect(ln.removeDeliveredNotifications).toHaveBeenCalledTimes(1);
+      expect(ln.getPending).toHaveBeenCalledTimes(1);
+    });
+    it('false when cancelling fails: the error ends the attempt', async () => {
+      device([held(1, 'm1')], []);
+      ln.cancel.mockRejectedValue(new Error('no'));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+      expect(ln.cancel).toHaveBeenCalledTimes(1);
+      expect(ln.getPending).toHaveBeenCalledTimes(1);
+    });
+    it('forgets another member\'s catch-up records, keeps this member\'s', async () => {
+      device([], []);
+      localStorage.setItem(KEY, JSON.stringify([{ ownerId: 'm1', eventId: 'ev-1', dueAt: 1, shown: false }, { ownerId: 'm2', eventId: 'ev-9', dueAt: 1, shown: false }]));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual([{ ownerId: 'm2', eventId: 'ev-9', dueAt: 1, shown: false }]);
+    });
+    it('false if another member\'s catch-up records could not be removed', async () => {
+      device([], []);
+      localStorage.setItem(KEY, JSON.stringify([{ ownerId: 'm1', eventId: 'ev-1', dueAt: 1, shown: false }]));
+      const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('full'); });
+      const removeItem = vi.spyOn(localStorage, 'removeItem').mockImplementation(() => { throw new Error('full'); });
+      try {
+        const { r } = await load();
+        await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+      } finally {
+        setItem.mockRestore();
+        removeItem.mockRestore();
+      }
+    });
+    it('never rejects, even when every plugin call fails', async () => {
+      ln.getPending.mockRejectedValue(new Error('no'));
+      ln.getDeliveredNotifications.mockRejectedValue(new Error('no'));
+      const { r } = await load();
+      await expect(r.keepOnlyRemindersOf('m2')).resolves.toBe(false);
+    });
+    it('the website has nothing to check; without a member it is not confirmed', async () => {
+      device([held(1, 'm1')], []);
+      const web = await load(false);
+      await expect(web.r.keepOnlyRemindersOf('m2')).resolves.toBe(true);
+      const app = await load();
+      await expect(app.r.keepOnlyRemindersOf('')).resolves.toBe(false);
+      expect(ln.getPending).not.toHaveBeenCalled();
+      expect(ln.cancel).not.toHaveBeenCalled();
+    });
   });
 
   it('scheduling the same event twice uses one id (replaces, never duplicates)', async () => {
@@ -186,6 +375,18 @@ describe('event reminders (NT-06)', () => {
       expect(await r.cancelAllEventReminders()).toBe(2);
       expect(ln.cancel).toHaveBeenCalledWith({ notifications: [{ id: pendingFor(event).id }, { id: pendingFor(other, other.startDate, 'm2').id }] });
     });
+
+    it('logout also takes shown reminders out of the tray, and leaves other notifications there', async () => {
+      const shown = { id: pendingFor(event).id, title: r0.REMINDER_TITLE, body: r0.REMINDER_BODY };
+      const unknownReminder = { id: 4242, title: r0.REMINDER_TITLE, body: r0.REMINDER_BODY };
+      const forum = { id: 77, title: 'Forum reply', body: 'Someone answered' };
+      const iosShown = { id: 4343, title: 'x', body: 'y', extra: { kind: 'event-reminder', ownerId: 'm1', eventId: 'ev-9' } };
+      ln.getPending.mockResolvedValue({ notifications: [pendingFor(event)] });
+      ln.getDeliveredNotifications.mockResolvedValue({ notifications: [shown, forum, unknownReminder, iosShown] });
+      const { r } = await load();
+      await r.cancelAllEventReminders();
+      expect(ln.removeDeliveredNotifications).toHaveBeenCalledWith({ notifications: [shown, unknownReminder, iosShown] });
+    });
   });
 
   describe('keeps the catch-up record in step (event-catch-up.ts)', () => {
@@ -226,7 +427,7 @@ describe('event reminders (NT-06)', () => {
     it('opening the reminder itself marks it as seen', async () => {
       const { r } = await load();
       await r.scheduleEventReminder('m1', event, NOW);
-      r.initReminderTaps();
+      r.initReminderTaps(() => 'm1');
       ln.addListener.mock.calls.find(([e]) => e === 'localNotificationActionPerformed')![1]({ notification: pend(event.startDate) });
       expect(rec()[0].shown).toBe(true);
     });
